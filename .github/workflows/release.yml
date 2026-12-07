@@ -8,6 +8,7 @@ on:
       - 'v*'
     paths-ignore:
       - repo.json
+      - FFLogsPlugin.json
   workflow_dispatch:
 
 concurrency:
@@ -51,18 +52,28 @@ jobs:
       - name: Set build metadata
         shell: bash
         run: |
-          version="1.3.0.${GITHUB_RUN_NUMBER}"
+          base_version="$(sed -n 's:.*<Version>\([0-9]*\.[0-9]*\.[0-9]*\)\.[0-9]*</Version>.*:\1:p' FFLogsPlugin.csproj | head -n 1)"
+          if [[ -z "$base_version" ]]; then
+            echo "Could not read the three-part base version from FFLogsPlugin.csproj" >&2
+            exit 1
+          fi
+
+          version="${base_version}.${GITHUB_RUN_NUMBER}"
           download="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/latest.zip"
+          repository="https://github.com/${GITHUB_REPOSITORY}"
           icon="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/main/images/icon.png"
           echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
-          jq --arg version "$version" --arg icon "$icon" \
-            '.AssemblyVersion = $version | .IconUrl = $icon' \
+          jq --arg version "$version" --arg repository "$repository" --arg icon "$icon" \
+            '.AssemblyVersion = $version |
+             .RepoUrl = $repository |
+             .IconUrl = $icon' \
             FFLogsPlugin.json > FFLogsPlugin.json.tmp
           mv FFLogsPlugin.json.tmp FFLogsPlugin.json
-          jq --arg version "$version" --arg download "$download" --arg icon "$icon" \
+          jq --arg version "$version" --arg download "$download" --arg repository "$repository" --arg icon "$icon" \
             '.[0].AssemblyVersion = $version |
              .[0].DownloadLinkInstall = $download |
              .[0].DownloadLinkUpdate = $download |
+             .[0].RepoUrl = $repository |
              .[0].IconUrl = $icon' \
             repo.json > repo.json.tmp
           mv repo.json.tmp repo.json
@@ -109,14 +120,14 @@ jobs:
           files: release/latest.zip
           generate_release_notes: true
 
-      - name: Update Dalamud repository catalog
+      - name: Commit release metadata
         if: github.ref == 'refs/heads/main'
         run: |
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add repo.json
+          git add FFLogsPlugin.json repo.json
           git diff --cached --quiet && exit 0
-          git commit -m "Update plugin catalog to ${PLUGIN_VERSION} [skip ci]"
+          git commit -m "Update release metadata to ${PLUGIN_VERSION} [skip ci]"
           git pull --rebase origin main
           git push origin HEAD:main
 
