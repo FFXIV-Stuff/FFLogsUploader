@@ -41,7 +41,7 @@ public sealed partial class ParserService
     }
 
     internal async Task RunAsync(string path, int region, string? reportCode, bool live, bool history,
-        Func<Segment, Task<string>> upload, IReadOnlyList<string>? selectedRaidJson = null,
+        Func<Segment, Task<string>> upload, string? selectedRaidJson = null,
         Func<Task>? onSplit = null, CancellationToken stop = default)
     {
         Progress(live, Loc.Text("Preparing parser"));
@@ -138,12 +138,9 @@ public sealed partial class ParserService
                 }
             }
 
-            JsonElement CloneJson(string json)
-            {
-                using var document = JsonDocument.Parse(json);
-                return document.RootElement.Clone();
-            }
-            JsonElement[]? selected = selectedRaidJson?.Select(CloneJson).ToArray();
+            JsonElement? selected = selectedRaidJson == null
+                ? null
+                : JsonDocument.Parse(selectedRaidJson).RootElement.Clone();
             await worker.Call("open", new { path = Path.GetFullPath(path), bundle = parserBundlePath,
                 region = ((FFLogsRegion)region).ToCode(), live, history, code = reportCode, selected });
             await ReadPass(selected == null ? Loc.Text("Scanning log") : Loc.Text("Parsing selected raid"), true);

@@ -44,7 +44,7 @@ function begin(arg) {
     session.includeHistory = arg.history;
     session.scanning = !arg.live || !arg.history;
     if (arg.selected) {
-        session.selected = Array.isArray(arg.selected) ? arg.selected : [arg.selected];
+        session.selected = [arg.selected];
         session.scanning = false;
     }
     setCode(arg.code || undefined);

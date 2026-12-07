@@ -156,33 +156,10 @@ fn snapshot_replay_preserves_lines_offsets_and_segment_payloads() {
 fn selected_raid_streams_without_a_scan_replay() {
     let mut s = Session::spawn(b"00|2026-11-24T00:00:00Z|selected\n");
     let path = s.dir.path().join("input.log");
-    s.call(
-        "open",
-        json!({"bundle":concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixture.js"),
+    s.call("open", json!({"bundle":concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixture.js"),
         "path":path,"region":"NA","live":false,"history":true,"code":"test",
-        "selected":{"name":"Example","start":1,"end":2}}),
-    );
+        "selected":{"name":"Example","start":1,"end":2}}));
     s.drain(true);
-    assert_eq!(s.call("collect", json!({"final":false})), 1);
-    s.call("prepare", json!(0));
-    assert!(s.unzip("events.zip").contains("selected"));
-}
-
-#[test]
-fn multiple_selected_raids_stream_in_one_pass() {
-    let mut s = Session::spawn(b"00|2026-11-24T00:00:00Z|selected\n");
-    let path = s.dir.path().join("input.log");
-    s.call(
-        "open",
-        json!({"bundle":concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixture.js"),
-        "path":path,"region":"NA","live":false,"history":true,"code":"test",
-        "selected":[
-            {"name":"First","start":1,"end":2},
-            {"name":"Second","start":3,"end":4}
-        ]}),
-    );
-    let positions = s.drain(true);
-    assert_eq!(positions.len(), 1);
     assert_eq!(s.call("collect", json!({"final":false})), 1);
     s.call("prepare", json!(0));
     assert!(s.unzip("events.zip").contains("selected"));
