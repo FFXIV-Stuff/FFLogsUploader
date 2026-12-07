@@ -153,6 +153,35 @@ fn snapshot_replay_preserves_lines_offsets_and_segment_payloads() {
 }
 
 #[test]
+fn selected_raid_streams_without_a_scan_replay() {
+    let mut s = Session::spawn(b"00|2026-11-24T00:00:00Z|selected\n");
+    let path = s.dir.path().join("input.log");
+    s.call("open", json!({"bundle":concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixture.js"),
+        "path":path,"region":"NA","live":false,"history":true,"code":"test",
+        "selected":{"name":"Example","start":1,"end":2}}));
+    s.drain(true);
+    assert_eq!(s.call("collect", json!({"final":false})), 1);
+    s.call("prepare", json!(0));
+    assert!(s.unzip("events.zip").contains("selected"));
+}
+
+#[test]
+fn live_reentry_requests_a_report_split() {
+    let mut s = Session::start(b"", true, false);
+    s.drain(false);
+    s.call("tail", json!(true));
+    s.append(b"01|2026-11-24T00:00:00Z|0|Example Duty\n33|2026-11-24T00:00:01Z|0|40000002|\n");
+    s.call("refresh", Value::Null);
+    s.drain(false);
+    s.append(b"01|2026-11-24T00:00:02Z|0|Example Duty\n");
+    s.call("refresh", Value::Null);
+    let batch = s.call("batch", json!(false));
+    assert_eq!(batch["split"], true);
+    s.call("restart", Value::Null);
+    assert_eq!(s.call("split", Value::Null), false);
+}
+
+#[test]
 fn live_holds_partial_utf8_and_crlf_until_complete() {
     for history in [true, false] {
         let mut s = Session::start(b"history\r\n\xf0\x9f", true, history);

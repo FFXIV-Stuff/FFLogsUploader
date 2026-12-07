@@ -13,19 +13,15 @@ public class LoginWindow : Window, IDisposable
     private string password = string.Empty;
     private bool rememberMe = false;
     private string statusMessage = string.Empty;
-    private bool loginError;
     private bool isLoggingIn = false;
 
     public LoginWindow(Plugin plugin)
-        : base(Loc.Text("FFLogs Login") + "###FFLogsLogin", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse)
+        : base("FFLogs Login##FFLogsLogin", ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoCollapse)
     {
         this.plugin = plugin;
         
-        SizeConstraints = new WindowSizeConstraints
-        {
-            MinimumSize = new Vector2(350, 0),
-            MaximumSize = new Vector2(350, float.MaxValue)
-        };
+        Size = new Vector2(350, 200);
+        SizeCondition = ImGuiCond.Always;
 
         // Load saved credentials if available
         if (plugin.Configuration.RememberCredentials)
@@ -40,40 +36,38 @@ public class LoginWindow : Window, IDisposable
 
     public override void Draw()
     {
-        ImGui.Text(Loc.Text("Log in to FFLogs"));
+        ImGui.Text("Log in to FFLogs");
         ImGui.Separator();
         ImGui.Spacing();
 
-        ImGui.Text(Loc.Text("Email"));
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputText("##email", ref email, 256);
+        ImGui.InputTextWithHint("##email", "Email", ref email, 256);
 
-        ImGui.Text(Loc.Text("Password"));
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputText("##password", ref password, 256, ImGuiInputTextFlags.Password);
+        ImGui.InputTextWithHint("##password", "Password", ref password, 256, ImGuiInputTextFlags.Password);
 
-        ImGui.Checkbox(Loc.Text("Remember me"), ref rememberMe);
+        ImGui.Checkbox("Remember me", ref rememberMe);
 
         ImGui.Spacing();
 
-        ImGui.BeginDisabled(isLoggingIn);
+        if (isLoggingIn)
+            ImGui.BeginDisabled();
 
-        if (ImGui.Button(isLoggingIn ? Loc.Text("Logging in...") : Loc.Text("Login"), new Vector2(-1, 30)))
+        if (ImGui.Button(isLoggingIn ? "Logging in..." : "Login", new Vector2(-1, 30)))
         {
             _ = DoLogin();
         }
 
-        ImGui.EndDisabled();
+        if (isLoggingIn)
+            ImGui.EndDisabled();
 
         if (!string.IsNullOrEmpty(statusMessage))
         {
             ImGui.Spacing();
-            var color = loginError
+            var color = statusMessage.StartsWith("Error") 
                 ? new Vector4(1, 0.3f, 0.3f, 1) 
                 : new Vector4(0.3f, 1, 0.3f, 1);
-            ImGui.PushStyleColor(ImGuiCol.Text, color);
-            ImGui.TextWrapped(statusMessage);
-            ImGui.PopStyleColor();
+            ImGui.TextColored(color, statusMessage);
         }
     }
 
@@ -81,14 +75,12 @@ public class LoginWindow : Window, IDisposable
     {
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
         {
-            loginError = true;
-            statusMessage = Loc.Text("Error: Please enter email and password");
+            statusMessage = "Error: Please enter email and password";
             return;
         }
 
         isLoggingIn = true;
-        loginError = false;
-        statusMessage = Loc.Text("Logging in...");
+        statusMessage = "Logging in...";
 
         try
         {
@@ -110,19 +102,17 @@ public class LoginWindow : Window, IDisposable
                 }
                 plugin.Configuration.Save();
 
-                statusMessage = Loc.Text("Login successful!");
+                statusMessage = "Login successful!";
                 plugin.ShowMainWindow();
             }
             else
             {
-                loginError = true;
-                statusMessage = Loc.Text("Error: Login failed. Check credentials.");
+                statusMessage = "Error: Login failed. Check credentials.";
             }
         }
         catch (Exception ex)
         {
-            loginError = true;
-            statusMessage = Loc.Text("Could not complete login. See the plugin log for details.");
+            statusMessage = $"Error: {ex.Message}";
             Plugin.Log.Error(ex, "Login failed");
         }
         finally

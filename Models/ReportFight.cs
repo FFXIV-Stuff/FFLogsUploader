@@ -45,7 +45,7 @@ public class ReportFight
             string status;
             if (Kill)
             {
-                status = Loc.Text("✓");
+                status = "✓";
             }
             else if (BossPercentage.HasValue)
             {
@@ -53,13 +53,13 @@ public class ReportFight
             }
             else
             {
-                status = Loc.Text("wipe");
+                status = "wipe";
             }
 
             var timeStr = WallClockStart.HasValue
-                ? WallClockStart.Value.ToLocalTime().ToString("t", Loc.Culture)
+                ? WallClockStart.Value.ToLocalTime().ToString("h:mm tt")
                 : "";
-            return Loc.Format("{0} ({1}) {2} {3}", Name, DurationString, timeStr, status);
+            return $"{Name} ({DurationString}) {timeStr} {status}";
         }
     }
 }

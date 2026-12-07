@@ -141,11 +141,9 @@ impl Input {
         Ok(self.encoding.decode(bytes.get(skip..).unwrap_or_default()))
     }
 
-    // Return consumed source bytes, or None for an unfinished live line.
     fn read_record(&mut self, raw: &mut Vec<u8>, final_line: bool) -> Result<Option<u64>> {
         let mut consumed = 0u64;
         if self.position == 0 {
-            // An initially empty live file may acquire its BOM on the first append.
             let prefix = self.file.fill_buf()?;
             (self.encoding, self.bom) =
                 Encoding::detect(&prefix[..prefix.len().min(self.limit.min(4) as usize)]);
@@ -238,7 +236,6 @@ impl Input {
                 line.retain(|c| c != '\0');
                 line = line.trim().to_owned();
             }
-            // Count the UTF-8 bytes including JSON quotes, escapes and separator.
             let encoded = 3 + line
                 .bytes()
                 .map(|b| match b {

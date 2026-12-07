@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using FFLogsPlugin.Models;
@@ -13,6 +15,11 @@ internal sealed record Segment(string Folder, int Id, long Start, long End, int 
 
 public sealed partial class ParserService
 {
+    public sealed record ScannedRaid(int Index, string Label, long StartMs, long EndMs, string RawJson)
+    {
+        public List<long> PullStarts { get; init; } = new();
+    }
+
     private readonly HashSet<ParserWorker> workers = new();
     private bool disposed;
     public volatile UploadProgress? BulkProgress;
@@ -34,7 +41,8 @@ public sealed partial class ParserService
     }
 
     internal async Task RunAsync(string path, int region, string? reportCode, bool live, bool history,
-        Func<Segment, Task<string>> upload, CancellationToken stop = default)
+        Func<Segment, Task<string>> upload, string? selectedRaidJson = null,
+        Func<Task>? onSplit = null, CancellationToken stop = default)
     {
         Progress(live, Loc.Text("Preparing parser"));
         if (live || parserBundlePath == null)
@@ -120,16 +128,29 @@ public sealed partial class ParserService
                                 message.GetProperty("events").GetInt32()));
                             worker.Send("ack", code);
                             break;
+                        case "split":
+                            if (onSplit != null) await onSplit();
+                            worker.Send("ack", "");
+                            break;
                         default:
                             throw new InvalidDataException(Loc.Text("Unexpected live worker event"));
                     }
                 }
             }
 
+            JsonElement? selected = selectedRaidJson == null
+                ? null
+                : JsonDocument.Parse(selectedRaidJson).RootElement.Clone();
             await worker.Call("open", new { path = Path.GetFullPath(path), bundle = parserBundlePath,
-                region = ((FFLogsRegion)region).ToCode(), live, history, code = reportCode });
-            await ReadPass(Loc.Text("Scanning log"), true);
+                region = ((FFLogsRegion)region).ToCode(), live, history, code = reportCode, selected });
+            await ReadPass(selected == null ? Loc.Text("Scanning log") : Loc.Text("Parsing selected raid"), true);
             await worker.Call("verify");
+            if (selected != null)
+            {
+                await Collect();
+                await worker.Call("stop");
+                return;
+            }
             int raids = (await worker.Call("raids")).GetInt32();
             for (int i = 0; i < raids; i++)
             {
@@ -143,6 +164,87 @@ public sealed partial class ParserService
         catch (Exception ex)
         {
             throw new IOException(Loc.Format("{0} at byte {1}: {2}", stage, position, ex.Message), ex);
+        }
+        finally
+        {
+            lock (workers) workers.Remove(worker);
+            worker.Dispose();
+        }
+    }
+
+    public async Task<List<ScannedRaid>> ScanLogAsync(string path, int region, CancellationToken stop = default)
+    {
+        await EnsureParserVersionAsync(stop);
+        ParserWorker worker;
+        lock (workers)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            worker = new ParserWorker(Plugin.PluginInterface.AssemblyLocation.DirectoryName!);
+            workers.Add(worker);
+        }
+
+        try
+        {
+            await worker.Call("open", new { path = Path.GetFullPath(path), bundle = parserBundlePath,
+                region = ((FFLogsRegion)region).ToCode(), live = false, history = true, code = "SCANONLY" });
+            while (true)
+            {
+                var batch = await worker.Call("batch", true);
+                Progress(false, Loc.Text("Scanning log"), batch.GetProperty("position").GetInt64(),
+                    batch.GetProperty("total").GetInt64());
+                if (batch.GetProperty("done").GetBoolean()) break;
+                stop.ThrowIfCancellationRequested();
+            }
+            await worker.Call("verify");
+            var details = await worker.Call("raid-details");
+            var zones = details.GetProperty("zones").EnumerateArray()
+                .Select(z => (Ms: z.GetProperty("time").GetInt64(), Zone: z.GetProperty("zone").GetString() ?? ""))
+                .ToList();
+            var pulls = details.GetProperty("pulls").EnumerateArray().Select(p => p.GetInt64()).ToList();
+            var result = new List<ScannedRaid>();
+            int index = 0;
+            foreach (var raid in details.GetProperty("raids").EnumerateArray())
+            {
+                var raw = raid.GetRawText();
+                var label = raid.TryGetProperty("name", out var name) ? name.GetString() ?? "" : "";
+                var zoneName = label;
+                long start = raid.TryGetProperty("start", out var s) ? s.GetInt64() : 0;
+                long end = raid.TryGetProperty("end", out var e) ? e.GetInt64() : start;
+                var detailsText = new List<string>();
+                if (raid.TryGetProperty("pulls", out var pullCount) && pullCount.ValueKind == JsonValueKind.Number)
+                {
+                    int count = pullCount.GetInt32();
+                    detailsText.Add($"{count} pull{(count == 1 ? "" : "s")}");
+                }
+                if (raid.TryGetProperty("success", out var success) &&
+                    success.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    detailsText.Add(success.GetBoolean() ? "kill" : "wipe");
+                if (detailsText.Count > 0) label += $" [{string.Join(", ", detailsText)}]";
+                var cuts = zones.Where(z => z.Ms > start && z.Ms < end &&
+                    string.Equals(z.Zone, zoneName, StringComparison.OrdinalIgnoreCase)).Select(z => z.Ms).ToList();
+                cuts.Insert(0, start);
+                for (int visit = 0; visit < cuts.Count; visit++)
+                {
+                    long from = cuts[visit];
+                    long to = visit + 1 < cuts.Count ? cuts[visit + 1] - 1 : end;
+                    string selectedRaw = raw;
+                    string selectedLabel = label;
+                    if (cuts.Count > 1)
+                    {
+                        var node = JsonNode.Parse(raw)!.AsObject();
+                        node["start"] = from;
+                        node["end"] = to;
+                        selectedRaw = node.ToJsonString();
+                        selectedLabel = $"{zoneName} - visit {visit + 1}/{cuts.Count}";
+                    }
+                    result.Add(new ScannedRaid(index++, selectedLabel, from, to, selectedRaw)
+                    {
+                        PullStarts = pulls.Where(t => t >= from - 5000 && t <= to).ToList()
+                    });
+                }
+            }
+            await worker.Call("stop");
+            return result;
         }
         finally
         {

@@ -41,7 +41,8 @@ impl Engine {
         let platform = v8::new_default_platform(0, false).make_shared();
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
-        let mut isolate = v8::Isolate::new(Default::default());
+        let params = v8::CreateParams::default().heap_limits(0, 1024 * 1024 * 1024);
+        let mut isolate = v8::Isolate::new(params);
         let context = {
             v8::scope!(let handles, &mut isolate);
             let context = v8::Context::new(handles, Default::default());

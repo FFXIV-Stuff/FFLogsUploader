@@ -45,7 +45,8 @@ impl Worker {
                         .feed(&lines, start)
                         .with_context(|| format!("parsing byte {start}"))?;
                 }
-                Ok(json!({"position":self.input.position,"total":self.input.limit,"done":done}))
+                let split = self.live && self.engine.control("split", &Value::Null)? == true;
+                Ok(json!({"position":self.input.position,"total":self.input.limit,"done":done,"split":split}))
             }
             "refresh" => {
                 let replaced = self.input.refresh()?;

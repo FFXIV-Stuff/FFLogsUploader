@@ -8,7 +8,6 @@
     <CargoRoot Condition="'$(CARGO_HOME)' != ''">$(CARGO_HOME)</CargoRoot>
     <CargoRoot Condition="'$(CargoRoot)' == ''">$(UserProfile)/.cargo</CargoRoot>
     <WorkerTargetDir>$(CARGO_TARGET_DIR)</WorkerTargetDir>
-    <!-- rusty_v8 requires symlink privileges when Cargo's registry and target are on different Windows drives. -->
     <WorkerTargetDir Condition="'$(WorkerTargetDir)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and '$([System.IO.Path]::GetPathRoot($(CargoRoot)))' != '$([System.IO.Path]::GetPathRoot($(MSBuildProjectDirectory)))'">$(CargoRoot)/fflogs-target/$([MSBuild]::StableStringHash('$(MSBuildProjectDirectory)'))</WorkerTargetDir>
     <WorkerTargetDir Condition="'$(WorkerTargetDir)' == ''">worker/target</WorkerTargetDir>
     <WorkerProfile Condition="'$(Configuration)' == 'Release'">release</WorkerProfile>

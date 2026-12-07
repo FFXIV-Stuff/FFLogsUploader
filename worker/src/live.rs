@@ -67,19 +67,20 @@ impl Monitor<'_> {
         Ok(())
     }
 
-    fn read(&mut self, stage: &str, final_line: bool, interruptible: bool) -> Result<bool> {
+    fn read(&mut self, stage: &str, final_line: bool, interruptible: bool) -> Result<(bool, bool)> {
         let mut next = Instant::now();
         loop {
             let batch = self.worker.execute("batch", &json!(final_line))?;
             let done = batch["done"] == true;
+            let split = batch["split"] == true;
             if done || Instant::now() >= next {
                 self.emit(json!({"event":"progress","stage":stage,
                     "position":batch["position"],"total":batch["total"]}))?;
                 next = Instant::now() + Duration::from_millis(200);
             }
             self.poll_stop(Duration::ZERO)?;
-            if done || (interruptible && self.stopping) {
-                return Ok(done);
+            if done || split || (interruptible && self.stopping) {
+                return Ok((done, split));
             }
         }
     }
@@ -190,7 +191,7 @@ pub fn watch(arg: &Value, out: &mut dyn Write) -> Result<()> {
         provisional_events: 0,
         report_code_set: false,
     };
-    let history_read = m.read("Reading log history", false, true)?;
+    let (history_read, _) = m.read("Reading log history", false, true)?;
     if arg["history"] == true {
         m.collect(false, false)?;
     }
@@ -203,7 +204,21 @@ pub fn watch(arg: &Value, out: &mut dyn Write) -> Result<()> {
         let replaced = m.worker.input.refresh()?;
         let size = m.worker.input.limit;
         if m.worker.input.position < size && last_size != Some(size) {
-            m.read("Reading appended data", false, true)?;
+            let (_, split) = m.read("Reading appended data", false, true)?;
+            if split {
+                m.collect(true, false)?;
+                m.emit(json!({"event":"split"}))?;
+                if matches!(
+                    m.commands.recv().context("Uploader disconnected during report split")??,
+                    Command::Stop
+                ) {
+                    m.stopping = true;
+                }
+                m.worker.engine.control("restart", &Value::Null)?;
+                m.committed = 0;
+                m.provisional_events = 0;
+                m.report_code_set = false;
+            }
             listening = false;
         }
         if last_size.is_none() {
@@ -233,7 +248,7 @@ pub fn watch(arg: &Value, out: &mut dyn Write) -> Result<()> {
             if let Some(next) = latest(directory)? {
                 if replaced || next != path {
                     m.worker.input.refresh()?;
-                    m.read("Finishing previous log", true, false)?;
+                    let _ = m.read("Finishing previous log", true, false)?;
                     m.worker.input = Input::open(&next)?;
                     m.worker.engine.control("tail", &json!(false))?;
                     path = next;
@@ -253,7 +268,7 @@ pub fn watch(arg: &Value, out: &mut dyn Write) -> Result<()> {
     if history_read {
         m.worker.input.refresh()?;
         if m.worker.input.position < m.worker.input.limit {
-            m.read("Finishing live log", false, false)?;
+            let _ = m.read("Finishing live log", false, false)?;
         }
     }
     m.collect(true, false)?;

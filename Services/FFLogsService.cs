@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -51,6 +52,7 @@ public class FFLogsService
     
     public bool IsLoggedIn { get; private set; }
     public string? Username { get; private set; }
+    public int UserId { get; private set; }
     private volatile IReadOnlyList<GuildInfo> guilds = Array.Empty<GuildInfo>();
     public IReadOnlyList<GuildInfo> Guilds => guilds;
 
@@ -71,6 +73,9 @@ public class FFLogsService
     private readonly object liveLock = new();
     private LiveLogState liveState = new(false, 0, null, null);
     public LiveLogState LiveState { get { lock (liveLock) return liveState; } }
+    public bool IsLiveLogging => LiveState.Active;
+    public int LiveFightCount => LiveState.FightCount;
+    public string? CurrentReportCode => LiveState.ReportCode;
     private bool unloading;
 
     internal void SetLiveProgress(UploadProgress progress)
@@ -244,6 +249,7 @@ public class FFLogsService
                 using var doc = JsonDocument.Parse(responseBody);
                 var user = doc.RootElement.GetProperty("user");
                 Username = user.GetProperty("userName").GetString();
+                if (user.TryGetProperty("id", out var uid) && uid.TryGetInt32(out var id)) UserId = id;
                 Plugin.Log.Information($"[Login] Logged in as: {Username}");
 
                 // Account feature flags (sibling of "user" in the response).
@@ -374,38 +380,52 @@ public class FFLogsService
         return createdCode ?? throw new Exception(Loc.Text("No report code in response"));
     }
 
-    public async Task<string> UploadLogAsync(string logPath, int region, int visibility, string? guildId, string description)
+    public async Task<string> UploadLogAsync(string logPath, int region, int visibility, string? guildId,
+        string description, IReadOnlyList<string>? selectedRaidJson = null)
     {
         plugin.ParserService.Progress(false, Loc.Text("Preparing parser"));
         // 0. Make sure the parser bundle (and thus its parserVersion) is known before
         //    create-report advertises it. Cheap when the bundle is already cached.
         await plugin.ParserService.EnsureParserVersionAsync();
 
-        plugin.ParserService.Progress(false, Loc.Text("Creating report"));
-        // 1. Create report
-        var reportCode = await CreateReportAsync(logPath, description, visibility, region, guildId, LogModeBulkFile);
-
-        try
+        var entries = selectedRaidJson
+            ?? (await plugin.ParserService.ScanLogAsync(logPath, region, shutdown.Token))
+                .Select(r => r.RawJson).ToList();
+        var codes = new List<string>();
+        foreach (var entry in entries)
         {
-            await Task.Run(() => plugin.ParserService.RunAsync(logPath, region, reportCode, false, true,
-                async segment =>
-                {
-                    await SendSegmentFiles(reportCode, segment, false);
-                    return reportCode;
-                }), shutdown.Token);
+            plugin.ParserService.Progress(false, Loc.Text("Creating report"));
+            var reportCode = await CreateReportAsync(logPath, description, visibility, region, guildId, LogModeBulkFile);
+            int uploadedSegments = 0;
+            try
+            {
+                await Task.Run(() => plugin.ParserService.RunAsync(logPath, region, reportCode, false, true,
+                    async segment =>
+                    {
+                        await SendSegmentFiles(reportCode, segment, false);
+                        uploadedSegments++;
+                        return reportCode;
+                    }, selectedRaidJson: entry, stop: shutdown.Token), shutdown.Token);
+            }
+            catch (Exception ex)
+            {
+                await ClosePartialReport(reportCode);
+                throw new IOException(Loc.Format("Report {0}: {1}", reportCode, ex.Message), ex);
+            }
+            plugin.ParserService.Progress(false, Loc.Text("Finalizing report"));
+            await TerminateReportAsync(reportCode);
+            if (uploadedSegments == 0)
+            {
+                Plugin.Log.Warning($"No fights for an entry; report {reportCode} is empty");
+                continue;
+            }
+            TrackReportCode(reportCode);
+            codes.Add(reportCode);
+            Plugin.Log.Information($"Upload complete: {reportCode}");
         }
-        catch (Exception ex)
-        {
-            await ClosePartialReport(reportCode);
-            throw new IOException(Loc.Format("Report {0}: {1}", reportCode, ex.Message), ex);
-        }
-        plugin.ParserService.Progress(false, Loc.Text("Finalizing report"));
-        await TerminateReportAsync(reportCode);
+        if (codes.Count == 0) throw new IOException(Loc.Text("No fights found to upload."));
         plugin.ParserService.Progress(false, Loc.Text("Complete"), 1, 1);
-
-        TrackReportCode(reportCode);
-        Plugin.Log.Information($"Upload complete: {reportCode}");
-        return reportCode;
+        return string.Join(", ", codes);
     }
 
     public Task StartLiveLogAsync(string logDirectory, int region, int visibility, string? guildId, string description, bool uploadPreviousFights = true)
@@ -435,7 +455,15 @@ public class FFLogsService
                     if (segment.ProvisionalCount == 0)
                         lock (liveLock) liveState = liveState with { FightCount = liveState.FightCount + 1 };
                     return reportCode;
-                }, session.Token);
+                }, onSplit: async () =>
+                {
+                    if (reportCode == null) return;
+                    await TerminateReportAsync(reportCode);
+                    TrackReportCode(reportCode);
+                    Plugin.Log.Information($"[LiveLog] Split - finished report {reportCode}");
+                    reportCode = null;
+                    lock (liveLock) liveState = liveState with { ReportCode = null, FightCount = 0 };
+                }, stop: session.Token);
                 if (reportCode != null)
                 {
                     finalizing = true;
@@ -491,6 +519,14 @@ public class FFLogsService
     public void StopLiveLog()
     {
         lock (liveLock) liveLogCts?.Cancel();
+    }
+
+    public async Task WaitForLiveLogAsync(int timeoutMs = 5000)
+    {
+        Task? task;
+        lock (liveLock) task = liveLogTask;
+        if (task == null) return;
+        await Task.WhenAny(task, Task.Delay(timeoutMs));
     }
 
     /// <summary>

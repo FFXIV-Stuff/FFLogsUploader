@@ -1,8 +1,9 @@
-// Loaded in a fresh V8 isolate for each upload session.
 const session = {
     region: "", raids: [], selected: [], scanning: false, live: false,
     code: undefined, date: undefined, current: null, master: null, parts: [],
-    history: false, includeHistory: false, director: false, wipes: false
+    history: false, includeHistory: false, director: false, wipes: false,
+    zones: [], pulls: [], combat: false, currentZone: "", dutyZones: new Set(),
+    split: false, pending: null
 };
 
 function dispatch(message, fields = {}) {
@@ -42,6 +43,10 @@ function begin(arg) {
     session.history = arg.live;
     session.includeHistory = arg.history;
     session.scanning = !arg.live || !arg.history;
+    if (arg.selected) {
+        session.selected = [arg.selected];
+        session.scanning = false;
+    }
     setCode(arg.code || undefined);
     if (arg.live && !arg.history) {
         let anchor;
@@ -65,8 +70,44 @@ function feed(lines, offset) {
             break;
         }
     }
+    if (session.live && !session.history && !session.pending) {
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (line.startsWith("01|")) {
+                const fields = line.split("|");
+                const zone = fields.length > 3 ? fields[3] : "";
+                if (zone && session.dutyZones.has(zone)) {
+                    const prefix = lines.slice(0, i);
+                    if (prefix.length) dispatch("parse-lines", {lines: prefix, scanning: false,
+                        selectedRegion: session.region, raidsToUpload: [], logFilePosition: offset});
+                    session.pending = {lines: lines.slice(i), offset};
+                    session.split = true;
+                    return;
+                }
+                session.currentZone = zone;
+            } else if (line.startsWith("33|") && session.currentZone) {
+                session.dutyZones.add(session.currentZone);
+            }
+        }
+    }
     dispatch("parse-lines", {lines, scanning: session.scanning,
         selectedRegion: session.region, raidsToUpload: session.selected, logFilePosition: offset});
+    if (!session.live && session.selected.length === 0) {
+        for (const line of lines) {
+            const time = timestamp(line);
+            if (!Number.isFinite(time)) continue;
+            if (line.startsWith("01|")) {
+                const fields = line.split("|");
+                if (fields.length > 3) session.zones.push({time, zone: fields[3]});
+            } else if (line.startsWith("260|")) {
+                const fields = line.split("|");
+                if (fields.length <= 3) continue;
+                const active = fields[3] === "1";
+                if (active && !session.combat) session.pulls.push(time);
+                session.combat = active;
+            }
+        }
+    }
     if (session.live && !session.history) {
         for (const line of lines) {
             if (!line.startsWith("33|")) continue;
@@ -79,6 +120,30 @@ function feed(lines, offset) {
 function raids() {
     session.raids = dispatch("collect-scanned-raids") ?? [];
     return session.raids.length;
+}
+
+function raidDetails() {
+    raids();
+    return {raids: session.raids, zones: session.zones, pulls: session.pulls};
+}
+
+function restart() {
+    dispatch("clear-state");
+    session.code = undefined;
+    if (session.date !== undefined) dispatch("set-start-date", {startDate: session.date});
+    session.current = session.master = null;
+    session.parts = [];
+    session.currentZone = "";
+    session.dutyZones.clear();
+    session.split = false;
+    const pending = session.pending;
+    session.pending = null;
+    if (pending) {
+        const first = pending.lines[0]?.split("|");
+        if (first?.[0] === "01" && first.length > 3) session.currentZone = first[3];
+        dispatch("parse-lines", {lines: pending.lines, scanning: false,
+            selectedRegion: session.region, raidsToUpload: [], logFilePosition: pending.offset});
+    }
 }
 
 function replay(index) {
@@ -122,7 +187,6 @@ function prepare(index) {
     return {start: data.startTime ?? 0, end: (data.startTime ?? 0) + Number(timestamp), count};
 }
 
-// Cut on UTF-16 scalar boundaries before converting each slice to UTF-8.
 function piece(group, part, offset) {
     const value = session.parts[group][part];
     if (value === undefined) return null;
@@ -136,6 +200,9 @@ function control(op, arg) {
         case "begin": begin(arg); break;
         case "code": setCode(arg); break;
         case "raids": return raids();
+        case "raid-details": return raidDetails();
+        case "split": return session.split;
+        case "restart": restart(); break;
         case "replay": replay(arg); break;
         case "tail": session.history = false; session.scanning = false; session.wipes = arg; break;
         case "director": { const seen = session.director; session.director = false; return seen; }
@@ -143,7 +210,6 @@ function control(op, arg) {
         case "collect": return collect(arg);
         case "count": return session.current?.fights?.[0]?.eventCount ?? 0;
         case "prepare": return prepare(arg);
-        // Three UTF-8 bytes per UTF-16 code unit bounds the uncompressed size.
         case "zip64": return session.parts[arg].reduce((sum, part) => sum + part.length * 3, 0) >= 0xffffffff;
         case "release": session.current = session.master = null; session.parts = []; break;
         default: throw Error("Unknown parser command");

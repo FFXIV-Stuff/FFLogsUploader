@@ -36,7 +36,6 @@ function clearInterval() {}
 var performance = { now: function() { return Date.now(); } };
 function fetch() { throw new Error('fetch not supported'); }
 
-// Drain deferred callbacks — called after each parser message
 function __drainTimeouts() {
     var safety = 1000;
     while (_pendingTimeouts.length > 0 && safety-- > 0) {

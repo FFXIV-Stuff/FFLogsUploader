@@ -25,13 +25,15 @@ public class MainWindow : Window, IDisposable
     private string description = string.Empty;
     private bool uploadPreviousFights = true;
 
-    private volatile string statusMessage = string.Empty;
-    private volatile bool isProcessing = false;
+    private string statusMessage = string.Empty;
+    private bool isProcessing = false;
+    private readonly System.Threading.SemaphoreSlim instanceExitLock = new(1, 1);
+    private readonly System.Threading.CancellationTokenSource instanceExitCancellation = new();
 
-    private readonly string[] visibilities = { Loc.Text("Public"), Loc.Text("Private"), Loc.Text("Unlisted") };
+    private readonly string[] visibilities = { "Public", "Private", "Unlisted" };
 
     public MainWindow(Plugin plugin)
-        : base(Loc.Text("FFLogs Uploader") + "###FFLogsMain", ImGuiWindowFlags.NoCollapse)
+        : base("FFLogs Uploader##FFLogsMain", ImGuiWindowFlags.NoCollapse)
     {
         this.plugin = plugin;
 
@@ -41,8 +43,11 @@ public class MainWindow : Window, IDisposable
             MaximumSize = new Vector2(800, 700)
         };
 
-        logPath = plugin.Configuration.LogDirectory;
-        
+        logPath = !string.IsNullOrEmpty(plugin.Configuration.DefaultLogDirectory)
+                  && System.IO.Directory.Exists(plugin.Configuration.DefaultLogDirectory)
+            ? plugin.Configuration.DefaultLogDirectory
+            : plugin.Configuration.LogDirectory;
+
         // Auto-detect if empty OR if saved path is invalid
         if (string.IsNullOrEmpty(logPath) || !LogFileHelper.IsValidLogPath(logPath))
         {
@@ -64,11 +69,30 @@ public class MainWindow : Window, IDisposable
             }
         }
 
+        fileDialogManager.GetDefaultSortOrder = () => (FileDialog.SortingField)plugin.Configuration.FileDialogSort;
+        fileDialogManager.SetDefaultSortOrder = field =>
+        {
+            plugin.Configuration.FileDialogSort = (int)field;
+            plugin.Configuration.Save();
+        };
+
         selectedRegion = FFLogsRegionExtensions.ApiValueToComboIndex(plugin.Configuration.Region);
         selectedVisibility = plugin.Configuration.Visibility;
     }
 
-    public void Dispose() { }
+    public void Dispose()
+    {
+        instanceExitCancellation.Cancel();
+    }
+
+    private bool HasDefaultFolder =>
+        System.IO.Directory.Exists(plugin.Configuration.DefaultLogDirectory);
+
+    public override void OnOpen()
+    {
+        if (HasDefaultFolder && !isProcessing && !isScanning && scannedRaids == null)
+            logPath = LogFileHelper.GetLatestLogFileFromPath(plugin.Configuration.DefaultLogDirectory);
+    }
 
     public override void Draw()
     {
@@ -79,13 +103,13 @@ public class MainWindow : Window, IDisposable
 
         if (ImGui.BeginTabBar("FFLogsTabs"))
         {
-            if (ImGui.BeginTabItem(Loc.Text("Live Log")))
+            if (ImGui.BeginTabItem("Live Log"))
             {
                 DrawLiveLogTab();
                 ImGui.EndTabItem();
             }
 
-            if (ImGui.BeginTabItem(Loc.Text("Upload a Log")))
+            if (ImGui.BeginTabItem("Upload a Log"))
             {
                 DrawUploadTab();
                 ImGui.EndTabItem();
@@ -97,31 +121,59 @@ public class MainWindow : Window, IDisposable
 
     private void DrawHeader()
     {
-        var displayName = plugin.FFLogsService.Username ?? plugin.Configuration.Email ?? Loc.Text("Unknown");
-        ImGui.Text(Loc.Format("Logged in as: {0}", displayName));
+        var displayName = plugin.FFLogsService.Username ?? plugin.Configuration.Email ?? "Unknown";
+        ImGui.Text($"Logged in as: {displayName}");
         ImGui.SameLine(ImGui.GetWindowWidth() - 80);
-        if (ImGui.Button(Loc.Text("Log Out")))
+        if (ImGui.Button("Log Out"))
         {
             plugin.FFLogsService.Logout();
             plugin.ShowLoginWindow();
         }
     }
 
+    private void DrawSetDefaultButton(string id)
+    {
+        var dir = System.IO.File.Exists(logPath)
+            ? System.IO.Path.GetDirectoryName(logPath) ?? logPath
+            : logPath;
+        var isDefault = dir == plugin.Configuration.DefaultLogDirectory;
+        if (isDefault) ImGui.BeginDisabled();
+        if (ImGui.Button((isDefault ? "Default folder set" : "Set as default folder") + "##" + id))
+        {
+            if (System.IO.Directory.Exists(dir))
+            {
+                plugin.Configuration.DefaultLogDirectory = dir;
+                plugin.Configuration.Save();
+            }
+            else statusMessage = "That folder doesn't exist.";
+        }
+        if (isDefault) ImGui.EndDisabled();
+        if (isDefault)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Clear##" + id))
+            {
+                plugin.Configuration.DefaultLogDirectory = string.Empty;
+                plugin.Configuration.Save();
+            }
+        }
+    }
+
     private void DrawLiveLogTab()
     {
-        var live = plugin.FFLogsService.LiveState;
         ImGui.Spacing();
-        ImGui.Text(Loc.Text("Choose the directory that the ACT FFXIV plug-in writes logs to:"));
+        ImGui.Text("Choose the directory that the ACT FFXIV plug-in writes logs to:");
         ImGui.SetNextItemWidth(-80);
         
-        ImGui.BeginDisabled(live.Active);
+        if (plugin.FFLogsService.IsLiveLogging)
+            ImGui.BeginDisabled();
         
         ImGui.InputText("##logdir", ref logPath, 512);
         ImGui.SameLine();
-        if (ImGui.Button(Loc.Text("Browse") + "###dir"))
+        if (ImGui.Button("Browse##dir"))
         {
             fileDialogManager.OpenFolderDialog(
-                Loc.Text("Select Log Directory"),
+                "Select Log Directory",
                 (success, path) =>
                 {
                     if (success && !string.IsNullOrEmpty(path))
@@ -130,42 +182,57 @@ public class MainWindow : Window, IDisposable
                 GetDialogStartPath());
         }
 
+        DrawSetDefaultButton("live");
+
+        if (plugin.FFLogsService.IsLiveLogging)
+            ImGui.EndDisabled();
+
         ImGui.Spacing();
-            
+
+        if (plugin.FFLogsService.IsLiveLogging)
+            ImGui.BeginDisabled();
+
         DrawSharedOptions();
         ImGui.Spacing();
 
-        ImGui.Checkbox(Loc.Text("Include the Entire File in the Report"), ref uploadPreviousFights);
+        ImGui.Checkbox("Include the Entire File in the Report", ref uploadPreviousFights);
+
+        var autoStart = plugin.Configuration.AutoStartLiveLog;
+        if (ImGui.Checkbox("Start live logging automatically when the game opens", ref autoStart))
+        {
+            plugin.Configuration.AutoStartLiveLog = autoStart;
+            SaveConfig();
+        }
         
-        ImGui.EndDisabled();
+        if (plugin.FFLogsService.IsLiveLogging)
+            ImGui.EndDisabled();
             
         ImGui.Spacing();
 
-        DrawProgress(live.Progress);
-        if (live.Active)
+        if (plugin.FFLogsService.IsLiveLogging)
         {
             ImGui.TextColored(new Vector4(0.2f, 0.8f, 0.2f, 1.0f), 
-                Loc.Format("● Live logging active - {0} fight(s) uploaded", live.FightCount));
-            ImGui.Text(Loc.Format("Report: {0}", live.ReportCode ?? Loc.Text("Unknown")));
+                $"● Live logging active - {plugin.FFLogsService.LiveFightCount} fight(s) uploaded");
+            ImGui.Text($"Report: {plugin.FFLogsService.CurrentReportCode ?? "unknown"}");
             ImGui.Spacing();
             
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.7f, 0.2f, 0.2f, 1.0f));
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.8f, 0.3f, 0.3f, 1.0f));
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.9f, 0.1f, 0.1f, 1.0f));
             
-            if (ImGui.Button(Loc.Text("Stop Live Logging"), new Vector2(-1, 40)))
+            if (ImGui.Button("Stop Live Logging", new Vector2(-1, 40)))
             {
                 plugin.FFLogsService.StopLiveLog();
             }
             
             ImGui.PopStyleColor(3);
             
-            if (live.FightCount > 0 && !string.IsNullOrEmpty(live.ReportCode))
+            if (plugin.FFLogsService.LiveFightCount > 0 && !string.IsNullOrEmpty(plugin.FFLogsService.CurrentReportCode))
             {
                 ImGui.Spacing();
-                if (ImGui.Button(Loc.Text("View Parses"), new Vector2(-1, 30)))
+                if (ImGui.Button("View Parses", new Vector2(-1, 30)))
                 {
-                    plugin.ShowParseViewer(live.ReportCode);
+                    plugin.ShowParseViewer(plugin.FFLogsService.CurrentReportCode);
                 }
             }
         }
@@ -175,7 +242,7 @@ public class MainWindow : Window, IDisposable
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.3f, 0.6f, 0.3f, 1.0f));
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.1f, 0.7f, 0.1f, 1.0f));
             
-            if (ImGui.Button(Loc.Text("Start Live Logging"), new Vector2(-1, 40)))
+            if (ImGui.Button("Start Live Logging", new Vector2(-1, 40)))
             {
                 StartLiveLog();
             }
@@ -187,15 +254,15 @@ public class MainWindow : Window, IDisposable
     private void DrawUploadTab()
     {
         ImGui.Spacing();
-        ImGui.Text(Loc.Text("Choose the file you want to upload:"));
+        ImGui.Text("Choose the file you want to upload:");
         ImGui.SetNextItemWidth(-80);
         ImGui.InputText("##logfile", ref logPath, 512);
         ImGui.SameLine();
-        if (ImGui.Button(Loc.Text("Browse") + "###file"))
+        if (ImGui.Button("Browse##file"))
         {
             fileDialogManager.OpenFileDialog(
-                Loc.Text("Select Log File"),
-                Loc.Text("Log files") + "{.log}," + Loc.Text("All files") + "{.*}",
+                "Select Log File",
+                "Log files{.log},All files{.*}",
                 (success, paths) =>
                 {
                     if (success && paths.Count > 0)
@@ -205,21 +272,341 @@ public class MainWindow : Window, IDisposable
                 GetDialogStartPath());
         }
 
+        DrawSetDefaultButton("upload");
+        DrawLogList();
+
+        if (logPath != scannedPath)
+        {
+            scannedRaids = null;
+            selectedRaidIdx.Clear();
+        }
+
         ImGui.Spacing();
         DrawSharedOptions();
         ImGui.Spacing();
 
-        DrawGoButton(Loc.Text("Go!"), StartUpload);
+        var autoUpload = plugin.Configuration.AutoUploadNewLogs;
+        if (ImGui.Checkbox("Automatically upload new unfiltered fights after leaving an instance", ref autoUpload))
+        {
+            plugin.Configuration.AutoUploadNewLogs = autoUpload;
+            plugin.Configuration.Save();
+        }
 
-        if (isProcessing) DrawProgress(plugin.ParserService.BulkProgress);
+        ImGui.Spacing();
+
+        DrawRaidSelection();
+        ImGui.Spacing();
+
+        DrawGoButton("Go!", StartUpload);
+
         DrawStatus();
+    }
+
+    private List<ParserService.ScannedRaid>? scannedRaids;
+    private string scannedPath = string.Empty;
+    private readonly HashSet<int> selectedRaidIdx = new();
+    private bool isScanning = false;
+
+    private static string FormatRaidTime(long ms)
+        => ms > 100_000_000_000
+            ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("MMM d HH:mm:ss")
+            : $"{ms / 1000}s";
+
+    private List<(long Start, long End)> remoteFights = new();
+
+    private int PullsOnFFLogs(ParserService.ScannedRaid r)
+        => r.PullStarts.Count(t => remoteFights.Any(f => t >= f.Start - 15000 && t <= f.End));
+
+    private int SegmentState(string path, ParserService.ScannedRaid r)
+    {
+        var found = PullsOnFFLogs(r);
+        if (found > 0 && found >= r.PullStarts.Count)
+            return 2;
+        var fromSite = found > 0 || remoteFights.Any(f => f.Start < r.EndMs && f.End > r.StartMs) ? 1 : 0;
+
+        if (!plugin.Configuration.UploadedLogs.TryGetValue(System.IO.Path.GetFileName(path), out var rec))
+            return fromSite;
+        if (rec.Ranges.Any(u => r.StartMs >= u.StartMs - 1000 && r.EndMs <= u.EndMs + 1000))
+            return 2;
+        return rec.Ranges.Any(u => r.StartMs < u.EndMs && r.EndMs > u.StartMs) ? 1 : fromSite;
+    }
+
+    private static readonly string[] FightTypes = { "Ultimate", "Savage", "Extreme", "Unreal", "Chaotic", "Criterion", "Deep Dungeon", "Other" };
+
+    private static readonly string[] DeepDungeons = { "Palace of the Dead", "Heaven-on-High", "Eureka Orthos", "Pilgrim's Traverse" };
+
+    private static string FightType(ParserService.ScannedRaid r)
+    {
+        if (DeepDungeons.Any(d => r.Label.Contains(d, StringComparison.OrdinalIgnoreCase)))
+            return "Deep Dungeon";
+        if (r.Label.StartsWith("Another ", StringComparison.OrdinalIgnoreCase))
+            return "Criterion";
+        return FightTypes.FirstOrDefault(t => r.Label.Contains($"({t})", StringComparison.OrdinalIgnoreCase)) ?? "Other";
+    }
+
+    private bool IsShown(ParserService.ScannedRaid r)
+        => !plugin.Configuration.HiddenFightTypes.Contains(FightType(r));
+
+    private void DrawTypeFilter()
+    {
+        ImGui.Text("Show:");
+        foreach (var type in FightTypes)
+        {
+            if (type != "Chaotic")
+                ImGui.SameLine();
+            var shown = !plugin.Configuration.HiddenFightTypes.Contains(type);
+            if (!ImGui.Checkbox($"{type}##type", ref shown))
+                continue;
+
+            if (shown) plugin.Configuration.HiddenFightTypes.Remove(type);
+            else plugin.Configuration.HiddenFightTypes.Add(type);
+            plugin.Configuration.Save();
+
+            if (!shown && scannedRaids != null)
+                foreach (var r in scannedRaids.Where(r => FightType(r) == type))
+                    selectedRaidIdx.Remove(r.Index);
+        }
+    }
+
+    private void DrawRaidSelection()
+    {
+        DrawTypeFilter();
+
+        var busy = isScanning || isProcessing || plugin.FFLogsService.IsLiveLogging;
+        if (busy) ImGui.BeginDisabled();
+        if (ImGui.Button(isScanning ? "Scanning..." : "Scan log to choose fights"))
+        {
+            if (!System.IO.File.Exists(logPath))
+            {
+                statusMessage = "Select a log file first.";
+            }
+            else
+            {
+                isScanning = true;
+                statusMessage = "Scanning log...";
+                _ = System.Threading.Tasks.Task.Run(() => DoScan(logPath, false));
+            }
+        }
+        if (busy) ImGui.EndDisabled();
+
+        if (scannedRaids == null)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("(scan first, then tick what to upload)");
+            return;
+        }
+
+        if (scannedRaids.Count == 0)
+        {
+            ImGui.TextDisabled("No fights found in this log.");
+            return;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("All"))
+            foreach (var r in scannedRaids.Where(IsShown)) selectedRaidIdx.Add(r.Index);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("None")) selectedRaidIdx.Clear();
+        ImGui.SameLine();
+        ImGui.TextDisabled($"{selectedRaidIdx.Count}/{scannedRaids.Count(IsShown)} selected");
+
+        if (ImGui.BeginChild("##raidlist", new Vector2(-1, 130), true))
+        {
+            if (!scannedRaids.Any(IsShown))
+                ImGui.TextDisabled("Nothing matches the types ticked above.");
+
+            foreach (var r in scannedRaids.Where(IsShown))
+            {
+                bool on = selectedRaidIdx.Contains(r.Index);
+                var name = string.IsNullOrEmpty(r.Label) ? $"Segment {r.Index + 1}" : r.Label;
+                var time = r.StartMs > 0
+                    ? $"{FormatRaidTime(r.StartMs)} ({Math.Max(0, (r.EndMs - r.StartMs) / 60000)} min)"
+                    : "";
+                var state = SegmentState(scannedPath, r);
+                var mark = state == 2 ? "[UPLOADED]" : state == 1 ? "[partly uploaded]" : "[NEW]";
+                var found = PullsOnFFLogs(r);
+                if (found > 0) mark += $" {found}/{r.PullStarts.Count} pulls on FFLogs";
+                var color = state == 2 ? new Vector4(0.6f, 0.6f, 0.6f, 1f)
+                    : state == 1 ? new Vector4(0.95f, 0.75f, 0.2f, 1f)
+                    : new Vector4(0.3f, 0.85f, 0.3f, 1f);
+                ImGui.PushStyleColor(ImGuiCol.Text, color);
+                if (ImGui.Checkbox($"{mark} {name}  {time}##raid{r.Index}", ref on))
+                {
+                    if (on) selectedRaidIdx.Add(r.Index); else selectedRaidIdx.Remove(r.Index);
+                }
+                ImGui.PopStyleColor();
+            }
+        }
+        ImGui.EndChild();
+    }
+
+    public void QueueInstanceExitRefresh()
+    {
+        _ = RefreshAfterInstanceExitAsync();
+    }
+
+    private async System.Threading.Tasks.Task RefreshAfterInstanceExitAsync()
+    {
+        var token = instanceExitCancellation.Token;
+        try
+        {
+            await System.Threading.Tasks.Task.Delay(2500, token);
+            await instanceExitLock.WaitAsync(token);
+            try
+            {
+                for (var attempt = 0; attempt < 30 && (isScanning || isProcessing); attempt++)
+                    await System.Threading.Tasks.Task.Delay(1000, token);
+
+                if (isScanning || isProcessing || !plugin.FFLogsService.IsLoggedIn)
+                    return;
+
+                var directory = System.IO.Directory.Exists(plugin.Configuration.DefaultLogDirectory)
+                    ? plugin.Configuration.DefaultLogDirectory
+                    : plugin.Configuration.LogDirectory;
+                var path = LogFileHelper.GetLatestLogFileFromPath(directory);
+                if (!System.IO.File.Exists(path))
+                    return;
+
+                logPath = path;
+                isScanning = true;
+                statusMessage = "Instance ended. Scanning for new fights...";
+                await DoScan(path, true);
+            }
+            finally
+            {
+                instanceExitLock.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async System.Threading.Tasks.Task DoScan(string path, bool automatic)
+    {
+        try
+        {
+            var region = FFLogsRegionExtensions.ComboIndexToApiValue(selectedRegion);
+            var raids = await plugin.ParserService.ScanLogAsync(path, region);
+            var lookupNote = "";
+            remoteFights = new();
+            if (!plugin.FFLogsApiService.IsConfigured)
+                lookupNote = " Add an API client (View Parses) to check FFLogs for earlier uploads.";
+            else if (raids.Count > 0)
+            {
+                const long day = 86_400_000;
+                var times = await plugin.FFLogsApiService.FetchUserFightTimesAsync(plugin.FFLogsService.UserId,
+                    raids.Min(r => r.StartMs) - day, raids.Max(r => r.EndMs) + day);
+                if (times == null) lookupNote = " Could not check FFLogs; marks use local history only.";
+                else
+                {
+                    remoteFights = times;
+                    lookupNote = " Private reports can't be checked.";
+                }
+            }
+
+            scannedRaids = raids;
+            scannedPath = path;
+            selectedRaidIdx.Clear();
+
+            if (!automatic)
+            {
+                statusMessage = $"Found {raids.Count} segment(s). Tick the ones you want, then press Go!" + lookupNote;
+                return;
+            }
+
+            foreach (var raid in raids.Where(IsShown).Where(raid => SegmentState(path, raid) == 0))
+                selectedRaidIdx.Add(raid.Index);
+
+            if (selectedRaidIdx.Count == 0)
+            {
+                statusMessage = "Instance ended. Scan complete; no new unfiltered fights found." + lookupNote;
+                return;
+            }
+
+            statusMessage = $"Instance ended. Found {selectedRaidIdx.Count} new unfiltered fight(s)." + lookupNote;
+            if (!plugin.Configuration.AutoUploadNewLogs || plugin.FFLogsService.IsLiveLogging)
+                return;
+
+            isScanning = false;
+            isProcessing = true;
+            statusMessage = $"Uploading {selectedRaidIdx.Count} new unfiltered fight(s)...";
+            await DoUpload();
+        }
+        catch (Exception ex)
+        {
+            statusMessage = $"Scan failed: {ex.Message}";
+            Plugin.Log.Error(ex, "Scan failed");
+        }
+        finally
+        {
+            isScanning = false;
+        }
+    }
+
+    private (string Label, Vector4 Color) UploadState(string name, long size)
+    {
+        if (!plugin.Configuration.UploadedLogs.TryGetValue(name, out var rec))
+            return ("not uploaded", new Vector4(0.6f, 0.6f, 0.6f, 1f));
+        var when = rec.UploadedAt.ToString("MMM d HH:mm");
+        if (size > rec.Size)
+            return ($"uploaded {when}, has new data since", new Vector4(0.95f, 0.75f, 0.2f, 1f));
+        if (rec.Partial)
+            return ($"partly uploaded {when}", new Vector4(0.95f, 0.75f, 0.2f, 1f));
+        return ($"UPLOADED {when}", new Vector4(0.3f, 0.85f, 0.3f, 1f));
+    }
+
+    private List<(string Path, string Name, long Size)> recentLogs = new();
+    private DateTime recentLogsRead = DateTime.MinValue;
+    private string recentLogsDir = string.Empty;
+
+    private void DrawLogList()
+    {
+        var dir = System.IO.File.Exists(logPath) ? System.IO.Path.GetDirectoryName(logPath) ?? "" : logPath;
+
+        if (dir != recentLogsDir || (DateTime.Now - recentLogsRead).TotalSeconds > 5)
+        {
+            recentLogsDir = dir;
+            recentLogsRead = DateTime.Now;
+            try
+            {
+                recentLogs = System.IO.Directory.Exists(dir)
+                    ? new System.IO.DirectoryInfo(dir).GetFiles("*.log")
+                        .OrderByDescending(f => f.LastWriteTime)
+                        .Take(30)
+                        .Select(f => (f.FullName, f.Name, f.Length))
+                        .ToList()
+                    : new();
+            }
+            catch (Exception ex)
+            {
+                recentLogs = new();
+                Plugin.Log.Debug($"Could not list logs: {ex.Message}");
+            }
+        }
+
+        if (recentLogs.Count == 0 || !ImGui.CollapsingHeader("Recent logs", ImGuiTreeNodeFlags.DefaultOpen))
+            return;
+
+        if (ImGui.BeginChild("##recentlogs", new Vector2(-1, 110), true))
+        {
+            foreach (var log in recentLogs)
+            {
+                var (label, color) = UploadState(log.Name, log.Size);
+                ImGui.PushStyleColor(ImGuiCol.Text, color);
+                if (ImGui.Selectable($"{log.Name}  -  {label}##{log.Name}", log.Path == logPath) && !isProcessing)
+                    logPath = log.Path;
+                ImGui.PopStyleColor();
+            }
+        }
+        ImGui.EndChild();
     }
 
     private void DrawSharedOptions()
     {
-        ImGui.Text(Loc.Text("Choose the guild you want to upload to:"));
+        ImGui.Text("Choose the guild you want to upload to:");
         
-        var guildList = new List<(string? Id, string Name)> { (null, Loc.Text("Personal Logs")) };
+        var guildList = new List<(string? Id, string Name)> { (null, "Personal Logs") };
         foreach (var guild in plugin.FFLogsService.Guilds)
         {
             guildList.Add((guild.Id, guild.Name));
@@ -238,16 +625,16 @@ public class MainWindow : Window, IDisposable
 
         if (selectedGuildIndex == 0)
         {
-            ImGui.SetNextItemWidth(85);
+            ImGui.SetNextItemWidth(60);
             ImGui.Combo("##region", ref selectedRegion, FFLogsRegionExtensions.DisplayNames, FFLogsRegionExtensions.DisplayNames.Length);
             ImGui.SameLine();
         }
 
-        ImGui.SetNextItemWidth(120);
+        ImGui.SetNextItemWidth(80);
         ImGui.Combo("##visibility", ref selectedVisibility, visibilities, visibilities.Length);
 
         ImGui.Spacing();
-        ImGui.Text(Loc.Text("Enter a description for the report:"));
+        ImGui.Text("Enter a description for the report:");
         ImGui.SetNextItemWidth(-1);
         ImGui.InputText("##description", ref description, 256);
     }
@@ -269,6 +656,9 @@ public class MainWindow : Window, IDisposable
     /// </summary>
     private string GetDialogStartPath()
     {
+        if (HasDefaultFolder)
+            return plugin.Configuration.DefaultLogDirectory;
+
         if (!string.IsNullOrWhiteSpace(logPath))
         {
             // If logPath is a file, use its directory
@@ -287,29 +677,17 @@ public class MainWindow : Window, IDisposable
 
     private void DrawGoButton(string label, Action action)
     {
-        var processing = isProcessing;
-        ImGui.BeginDisabled(processing);
+        var disabled = isProcessing;
+        if (disabled) ImGui.BeginDisabled();
 
         ImGui.SetCursorPosX(ImGui.GetWindowWidth() - 115);
-        if (ImGui.Button(processing ? Loc.Text("Processing...") : label, new Vector2(100, 30)))
+        if (ImGui.Button(isProcessing ? "Processing..." : label, new Vector2(100, 30)))
             action();
 
-        ImGui.EndDisabled();
+        if (disabled) ImGui.EndDisabled();
     }
 
-    private static void DrawProgress(FFLogsPlugin.Services.UploadProgress? progress)
-    {
-        if (progress == null) return;
-        ImGui.TextWrapped(progress.Stage);
-        if (progress.Total > 0)
-        {
-            float fraction = Math.Clamp((float)progress.Position / progress.Total, 0, 1);
-            var label = progress.BytesPending
-                ? Loc.Format("{0:N0} bytes pending", progress.Total - progress.Position)
-                : Loc.Format("{0:P0} ({1:N0}/{2:N0})", fraction, progress.Position, progress.Total);
-            ImGui.ProgressBar(fraction, new Vector2(-1, 0), label);
-        }
-    }
+    private string[] lastReportCodes = Array.Empty<string>();
 
     private void DrawStatus()
     {
@@ -319,12 +697,25 @@ public class MainWindow : Window, IDisposable
             ImGui.TextWrapped(statusMessage);
 
             // Show View Parses button when upload is complete
-            if (lastUploadedReport != null)
+            if (statusMessage.StartsWith("Upload complete!") && plugin.FFLogsService.RecentReportCodes.Count > 0)
             {
                 ImGui.Spacing();
-                if (ImGui.Button(Loc.Text("View Parses") + "###status", new Vector2(-1, 30)))
+                var openLabel = lastReportCodes.Length > 1
+                    ? $"Open all {lastReportCodes.Length} in FFLogs##status"
+                    : "Open in FFLogs##status";
+                if (lastReportCodes.Length > 0 && ImGui.Button(openLabel, new Vector2(-1, 30)))
                 {
-                    plugin.ShowParseViewer(lastUploadedReport);
+                    foreach (var code in lastReportCodes)
+                        Dalamud.Utility.Util.OpenLink($"https://www.fflogs.com/reports/{code}");
+                }
+                if (lastReportCodes.Length > 0 && ImGui.Button("Copy all URLs##status", new Vector2(-1, 30)))
+                {
+                    ImGui.SetClipboardText(string.Join(Environment.NewLine,
+                        lastReportCodes.Select(code => $"https://www.fflogs.com/reports/{code}")));
+                }
+                if (ImGui.Button("View Parses##status", new Vector2(-1, 30)))
+                {
+                    plugin.ShowParseViewer(plugin.FFLogsService.RecentReportCodes[0]);
                 }
             }
         }
@@ -332,10 +723,9 @@ public class MainWindow : Window, IDisposable
 
     private void StartLiveLog()
     {
-        lastUploadedReport = null;
         if (string.IsNullOrWhiteSpace(logPath))
         {
-            statusMessage = Loc.Text("Please enter a log directory path first.");
+            statusMessage = "Please enter a log directory path first.";
             return;
         }
 
@@ -359,19 +749,22 @@ public class MainWindow : Window, IDisposable
         }
         catch (Exception ex)
         {
-            statusMessage = Loc.Format("Error: {0}", ex.Message);
+            statusMessage = $"Error: {ex.Message}";
             Plugin.Log.Error(ex, "Live log failed");
         }
     }
 
-    private volatile string? lastUploadedReport;
-
     private void StartUpload()
     {
-        lastUploadedReport = null;
+        if (plugin.FFLogsService.IsLiveLogging)
+        {
+            statusMessage = "Stop live logging before uploading a file.";
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(logPath))
         {
-            statusMessage = Loc.Text("Please select a log file first.");
+            statusMessage = "Please select a log file first.";
             return;
         }
 
@@ -383,14 +776,28 @@ public class MainWindow : Window, IDisposable
 
         if (!System.IO.File.Exists(logPath))
         {
-            statusMessage = Loc.Text("No log files found in the specified directory.");
+            statusMessage = "No log files found in the specified directory.";
+            return;
+        }
+
+        if (scannedRaids == null || scannedPath != logPath)
+        {
+            statusMessage = "Scan the log first, then tick the fights to upload.";
+            return;
+        }
+
+        if (selectedRaidIdx.Count == 0)
+        {
+            statusMessage = "No fights selected.";
             return;
         }
 
         SaveConfig();
-        statusMessage = Loc.Text("Uploading...");
+        foreach (var r in scannedRaids.Where(r => selectedRaidIdx.Contains(r.Index)))
+            Plugin.Log.Information($"[Upload] Selected #{r.Index}: {r.Label} start={r.StartMs} end={r.EndMs} pulls={r.PullStarts.Count}");
+        statusMessage = $"Uploading {selectedRaidIdx.Count} selected...";
         isProcessing = true;
-        _ = DoUpload();
+        _ = System.Threading.Tasks.Task.Run(DoUpload);
     }
 
     private async System.Threading.Tasks.Task DoUpload()
@@ -398,13 +805,36 @@ public class MainWindow : Window, IDisposable
         try
         {
             var guildId = GetSelectedGuildId();
-            var reportCode = await plugin.FFLogsService.UploadLogAsync(logPath, FFLogsRegionExtensions.ComboIndexToApiValue(selectedRegion), selectedVisibility, guildId, description);
-            lastUploadedReport = reportCode;
-            statusMessage = Loc.Format("Upload complete! Report: {0}", reportCode);
+            var uploadedPath = logPath;
+            var uploadedSize = new System.IO.FileInfo(uploadedPath).Length;
+            var partial = scannedRaids != null && scannedPath == uploadedPath
+                          && selectedRaidIdx.Count < scannedRaids.Count;
+            var sentRanges = scannedRaids != null && scannedPath == uploadedPath
+                ? scannedRaids.Where(r => selectedRaidIdx.Contains(r.Index))
+                    .Select(r => new UploadedRange { StartMs = r.StartMs, EndMs = r.EndMs }).ToList()
+                : new List<UploadedRange> { new() { StartMs = 0, EndMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() } };
+            var reportCode = await plugin.FFLogsService.UploadLogAsync(logPath, FFLogsRegionExtensions.ComboIndexToApiValue(selectedRegion), selectedVisibility, guildId, description,
+                (scannedRaids != null && scannedPath == logPath)
+                    ? scannedRaids.Where(r => selectedRaidIdx.Contains(r.Index)).Select(r => r.RawJson).ToList()
+                    : null);
+            lastReportCodes = reportCode.Split(", ", StringSplitOptions.RemoveEmptyEntries);
+            var fileName = System.IO.Path.GetFileName(uploadedPath);
+            if (plugin.Configuration.UploadedLogs.TryGetValue(fileName, out var previous))
+                sentRanges.AddRange(previous.Ranges);
+            plugin.Configuration.UploadedLogs[fileName] = new UploadRecord
+            {
+                Ranges = sentRanges,
+                Size = uploadedSize,
+                UploadedAt = DateTime.Now,
+                ReportCode = reportCode,
+                Partial = partial
+            };
+            plugin.Configuration.Save();
+            statusMessage = $"Upload complete! Report: {reportCode}";
         }
         catch (Exception ex)
         {
-            statusMessage = Loc.Format("Error: {0}", ex.Message);
+            statusMessage = $"Error: {ex.Message}";
             Plugin.Log.Error(ex, "Upload failed");
         }
         finally
@@ -424,6 +854,7 @@ public class MainWindow : Window, IDisposable
         plugin.Configuration.LogDirectory = directoryToSave;
         plugin.Configuration.Region = FFLogsRegionExtensions.ComboIndexToApiValue(selectedRegion);
         plugin.Configuration.Visibility = selectedVisibility;
+        plugin.Configuration.SelectedGuildId = GetSelectedGuildId();
         plugin.Configuration.Save();
     }
 }

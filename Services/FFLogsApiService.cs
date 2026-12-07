@@ -111,6 +111,49 @@ public class FFLogsApiService
         }
     }
 
+    public async Task<List<(long Start, long End)>?> FetchUserFightTimesAsync(int userId, long fromMs, long toMs)
+    {
+        var query = $@"{{
+            reportData {{
+                reports(userID: {userId}, startTime: {fromMs}, endTime: {toMs}, limit: 50) {{
+                    data {{ startTime fights {{ startTime endTime }} }}
+                }}
+            }}
+        }}";
+
+        var result = await QueryAsync(query);
+        if (result == null) return null;
+
+        try
+        {
+            if (result.Value.TryGetProperty("errors", out var errors))
+            {
+                Plugin.Log.Error($"[API] Report lookup failed: {errors.GetRawText()}");
+                return null;
+            }
+
+            var times = new List<(long, long)>();
+            var reports = result.Value.GetProperty("data").GetProperty("reportData")
+                .GetProperty("reports").GetProperty("data");
+            foreach (var report in reports.EnumerateArray())
+            {
+                long reportStart = (long)report.GetProperty("startTime").GetDouble();
+                if (!report.TryGetProperty("fights", out var fights) || fights.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (var f in fights.EnumerateArray())
+                    times.Add((reportStart + (long)f.GetProperty("startTime").GetDouble(),
+                               reportStart + (long)f.GetProperty("endTime").GetDouble()));
+            }
+            Plugin.Log.Information($"[API] {reports.GetArrayLength()} report(s), {times.Count} fight(s) already on FFLogs");
+            return times;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Error(ex, "[API] Failed to read report list.");
+            return null;
+        }
+    }
+
     /// <summary>
     /// Fetches the list of fights for a report, with wall-clock times.
     /// </summary>

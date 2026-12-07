@@ -36,12 +36,16 @@ internal sealed class ParserWorker : IDisposable
         try
         {
             process = Process.Start(info) ?? throw new IOException(Loc.Text("Could not launch parser worker"));
+            if (OperatingSystem.IsWindows())
+            {
+                try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+                catch (InvalidOperationException) { }
+            }
             errors = process.StandardError.ReadToEndAsync();
         }
         catch { Directory.Delete(DirectoryPath); throw; }
     }
 
-    // Commands are sequenced by the session. Only small responses cross this pipe.
     public async Task<JsonElement> Call(string op, object? arg = null)
     {
         Send(op, arg);
@@ -60,7 +64,7 @@ internal sealed class ParserWorker : IDisposable
     internal void RequestStop()
     {
         try { Send("stop"); }
-        catch (IOException) { } // The reader reports a closed worker and its stderr.
+        catch (IOException) { }
     }
 
     internal async Task<JsonElement> ReadResponse(string op)

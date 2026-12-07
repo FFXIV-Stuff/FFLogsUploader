@@ -3,6 +3,7 @@ using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using Dalamud.Game.ClientState.Conditions;
 using FFLogsPlugin.Windows;
 using FFLogsPlugin.Services;
 
@@ -13,8 +14,10 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
     [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static ICondition Condition { get; private set; } = null!;
 
     private const string CommandName = "/fflogsuploader";
+    private const string ShortCommandName = "/fflogs";
 
     public Configuration Configuration { get; init; }
     public FFLogsService FFLogsService { get; init; }
@@ -25,10 +28,10 @@ public sealed class Plugin : IDalamudPlugin
     private LoginWindow LoginWindow { get; init; }
     private MainWindow MainWindow { get; init; }
     private ParseViewerWindow ParseViewerWindow { get; init; }
+    private bool wasInInstance;
 
     public Plugin()
     {
-        Loc.Initialize(PluginInterface.UiLanguage);
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
         // Initialize services
@@ -47,12 +50,18 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = Loc.Text("Open the FFLogs uploader window")
+            HelpMessage = "Open the FFLogs uploader window"
+        });
+        CommandManager.AddHandler(ShortCommandName, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "Open the FFLogs uploader window"
         });
 
         PluginInterface.UiBuilder.Draw += DrawUI;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
+        wasInInstance = IsInInstance();
+        Condition.ConditionChange += OnConditionChange;
 
         Log.Information("FFLogs Plugin loaded!");
         
@@ -68,11 +77,30 @@ public sealed class Plugin : IDalamudPlugin
         {
              Log.Information("Auto-login: Credentials found, attempting login...");
              await FFLogsService.LoginAsync(Configuration.Email, Configuration.Password);
+             await AutoStartLiveLogAsync();
         }
+    }
+
+    private async System.Threading.Tasks.Task AutoStartLiveLogAsync()
+    {
+        if (!Configuration.AutoStartLiveLog || !FFLogsService.IsLoggedIn) return;
+
+        var directory = System.IO.Directory.Exists(Configuration.DefaultLogDirectory)
+            ? Configuration.DefaultLogDirectory
+            : Configuration.LogDirectory;
+        if (!System.IO.Directory.Exists(directory))
+        {
+            Log.Warning("Auto-start live log: no valid log folder set");
+            return;
+        }
+
+        await FFLogsService.StartLiveLogAsync(directory, Configuration.Region, Configuration.Visibility,
+            Configuration.SelectedGuildId, string.Empty, uploadPreviousFights: false);
     }
 
     public void Dispose()
     {
+        Condition.ConditionChange -= OnConditionChange;
         PluginInterface.UiBuilder.Draw -= DrawUI;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
@@ -83,20 +111,13 @@ public sealed class Plugin : IDalamudPlugin
         MainWindow.Dispose();
         ParseViewerWindow.Dispose();
 
-        // Give live logging time to send its final fight before closing active sessions.
-        var liveTask = FFLogsService.StopLiveLogForUnload();
-        try
-        {
-            if (!liveTask.Wait(System.TimeSpan.FromSeconds(5)))
-                Log.Warning("[LiveLog] Final upload timed out during unload, cancelling requests and stopping workers");
-        }
-        finally
-        {
-            FFLogsService.Shutdown();
-            ParserService.Dispose();
-            CommandManager.RemoveHandler(CommandName);
-        }
-        liveTask.GetAwaiter().GetResult();
+        FFLogsService.StopLiveLog();
+        FFLogsService.WaitForLiveLogAsync().GetAwaiter().GetResult();
+        FFLogsService.Shutdown();
+        ParserService.Dispose();
+
+        CommandManager.RemoveHandler(CommandName);
+        CommandManager.RemoveHandler(ShortCommandName);
     }
 
     private void OnCommand(string command, string args)
@@ -106,6 +127,24 @@ public sealed class Plugin : IDalamudPlugin
             MainWindow.Toggle();
         else
             LoginWindow.Toggle();
+    }
+
+    private static bool IsInInstance()
+        => Condition[ConditionFlag.BoundByDuty]
+           || Condition[ConditionFlag.BoundByDuty56]
+           || Condition[ConditionFlag.BoundByDuty95];
+
+    private void OnConditionChange(ConditionFlag flag, bool value)
+    {
+        if (flag != ConditionFlag.BoundByDuty
+            && flag != ConditionFlag.BoundByDuty56
+            && flag != ConditionFlag.BoundByDuty95)
+            return;
+
+        var isInInstance = IsInInstance();
+        if (wasInInstance && !isInInstance)
+            MainWindow.QueueInstanceExitRefresh();
+        wasInInstance = isInInstance;
     }
 
     private void DrawUI() => WindowSystem.Draw();

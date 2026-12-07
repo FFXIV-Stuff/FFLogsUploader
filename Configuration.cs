@@ -21,9 +21,15 @@ public class Configuration : IPluginConfiguration
 
     // Default settings
     public string LogDirectory { get; set; } = string.Empty;
+    public int FileDialogSort { get; set; } = 8;
+    public string DefaultLogDirectory { get; set; } = string.Empty;
     public int Region { get; set; } = 1; // serverOrRegion API value: 1=NA, 2=EU, 3=JP, 6=OC
     public int Visibility { get; set; } = 1; // 0=Public, 1=Private, 2=Unlisted
     public string? SelectedGuildId { get; set; } = null;
+    public bool AutoStartLiveLog { get; set; } = false;
+    public bool AutoUploadNewLogs { get; set; } = false;
+    public System.Collections.Generic.List<string> HiddenFightTypes { get; set; } = new();
+    public System.Collections.Generic.Dictionary<string, UploadRecord> UploadedLogs { get; set; } = new();
 
     /// <summary>
     /// Gets or sets the password, encrypting/decrypting transparently.
@@ -60,4 +66,21 @@ public class Configuration : IPluginConfiguration
     {
         Plugin.PluginInterface.SavePluginConfig(this);
     }
+}
+
+[Serializable]
+public class UploadRecord
+{
+    public long Size { get; set; }
+    public DateTime UploadedAt { get; set; }
+    public string ReportCode { get; set; } = string.Empty;
+    public bool Partial { get; set; }
+    public System.Collections.Generic.List<UploadedRange> Ranges { get; set; } = new();
+}
+
+[Serializable]
+public class UploadedRange
+{
+    public long StartMs { get; set; }
+    public long EndMs { get; set; }
 }
