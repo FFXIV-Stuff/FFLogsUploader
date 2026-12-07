@@ -10,6 +10,7 @@ using FFLogsPlugin.Helpers;
 using FFLogsPlugin.Models;
 using FFLogsPlugin.Services;
 using Dalamud.Game;
+using Dalamud.Interface;
 using ContentFinderCondition = Lumina.Excel.Sheets.ContentFinderCondition;
 using ContentUICategory = Lumina.Excel.Sheets.ContentUICategory;
 using TerritoryType = Lumina.Excel.Sheets.TerritoryType;
@@ -40,6 +41,21 @@ public class MainWindow : Window, IDisposable
         : base("FFLogs Uploader##FFLogsMain", ImGuiWindowFlags.NoCollapse)
     {
         this.plugin = plugin;
+
+        TitleBarButtons.Add(new TitleBarButton
+        {
+            Icon = FontAwesomeIcon.ChevronRight,
+            IconOffset = new Vector2(1, 1),
+            Click = _ => plugin.HideMainWindow(),
+            ShowTooltip = () => ImGui.SetTooltip("Hide window (the plugin keeps running)")
+        });
+        TitleBarButtons.Add(new TitleBarButton
+        {
+            Icon = FontAwesomeIcon.Cog,
+            IconOffset = new Vector2(1, 1),
+            Click = _ => plugin.ShowSettingsWindow(),
+            ShowTooltip = () => ImGui.SetTooltip("Settings")
+        });
 
         SizeConstraints = new WindowSizeConstraints
         {
@@ -135,34 +151,6 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private void DrawSetDefaultButton(string id)
-    {
-        var dir = System.IO.File.Exists(logPath)
-            ? System.IO.Path.GetDirectoryName(logPath) ?? logPath
-            : logPath;
-        var isDefault = dir == plugin.Configuration.DefaultLogDirectory;
-        if (isDefault) ImGui.BeginDisabled();
-        if (ImGui.Button((isDefault ? "Default folder set" : "Set as default folder") + "##" + id))
-        {
-            if (System.IO.Directory.Exists(dir))
-            {
-                plugin.Configuration.DefaultLogDirectory = dir;
-                plugin.Configuration.Save();
-            }
-            else statusMessage = "That folder doesn't exist.";
-        }
-        if (isDefault) ImGui.EndDisabled();
-        if (isDefault)
-        {
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Clear##" + id))
-            {
-                plugin.Configuration.DefaultLogDirectory = string.Empty;
-                plugin.Configuration.Save();
-            }
-        }
-    }
-
     private void DrawLiveLogTab()
     {
         ImGui.Spacing();
@@ -185,8 +173,6 @@ public class MainWindow : Window, IDisposable
                 },
                 GetDialogStartPath());
         }
-
-        DrawSetDefaultButton("live");
 
         if (plugin.FFLogsService.IsLiveLogging)
             ImGui.EndDisabled();
@@ -276,7 +262,6 @@ public class MainWindow : Window, IDisposable
                 GetDialogStartPath());
         }
 
-        DrawSetDefaultButton("upload");
         DrawLogList();
 
         lock (scanStateLock)

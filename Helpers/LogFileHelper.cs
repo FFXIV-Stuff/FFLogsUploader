@@ -21,11 +21,41 @@ public static class LogFileHelper
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var actLogs = Path.Combine(appData, "Advanced Combat Tracker", "FFXIVLogs");
-        
-        if (Directory.Exists(actLogs))
+
+        if (ContainsLogFiles(actLogs))
             return actLogs;
 
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var iinactCandidates = new[]
+        {
+            Path.Combine(documents, "IINACT"),
+            Path.Combine(documents, "IINACT", "FFXIVLogs"),
+            Path.Combine(appData, "IINACT"),
+            Path.Combine(localAppData, "IINACT")
+        };
+        foreach (var candidate in iinactCandidates)
+        {
+            if (ContainsLogFiles(candidate))
+                return candidate;
+        }
+
         return string.Empty;
+    }
+
+    private static bool ContainsLogFiles(string path)
+    {
+        if (!Directory.Exists(path))
+            return false;
+
+        try
+        {
+            return Directory.EnumerateFiles(path, "*.log", SearchOption.TopDirectoryOnly).Any();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -41,19 +71,12 @@ public static class LogFileHelper
         if (File.Exists(path))
             directoryToCheck = Path.GetDirectoryName(path) ?? path;
 
-        if (!directoryToCheck.EndsWith("FFXIVLogs", StringComparison.OrdinalIgnoreCase))
+        var directoryName = Path.GetFileName(directoryToCheck.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (!directoryName.Equals("FFXIVLogs", StringComparison.OrdinalIgnoreCase)
+            && !directoryName.Equals("IINACT", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (Directory.Exists(directoryToCheck))
-        {
-            try
-            {
-                return Directory.GetFiles(directoryToCheck, "*.log").Length > 0;
-            }
-            catch { }
-        }
-
-        return false;
+        return ContainsLogFiles(directoryToCheck);
     }
 
     /// <summary>

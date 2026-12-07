@@ -28,6 +28,9 @@ public class Configuration : IPluginConfiguration
     public string? SelectedGuildId { get; set; } = null;
     public bool AutoStartLiveLog { get; set; } = false;
     public bool AutoUploadNewLogs { get; set; } = false;
+    public bool CleanupOldLogs { get; set; } = false;
+    public int LogRetentionDays { get; set; } = 30;
+    public long TotalDeletedLogBytes { get; set; } = 0;
     public System.Collections.Generic.List<string> HiddenFightTypes { get; set; } = new();
     public System.Collections.Generic.Dictionary<string, UploadRecord> UploadedLogs { get; set; } = new();
 

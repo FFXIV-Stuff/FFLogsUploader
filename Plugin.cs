@@ -28,6 +28,7 @@ public sealed class Plugin : IDalamudPlugin
     public readonly WindowSystem WindowSystem = new("FFLogsPlugin");
     private LoginWindow LoginWindow { get; init; }
     private MainWindow MainWindow { get; init; }
+    private SettingsWindow SettingsWindow { get; init; }
     private ParseViewerWindow ParseViewerWindow { get; init; }
     private bool wasInInstance;
 
@@ -43,10 +44,12 @@ public sealed class Plugin : IDalamudPlugin
         // Initialize windows
         LoginWindow = new LoginWindow(this);
         MainWindow = new MainWindow(this);
+        SettingsWindow = new SettingsWindow(this);
         ParseViewerWindow = new ParseViewerWindow(this);
 
         WindowSystem.AddWindow(LoginWindow);
         WindowSystem.AddWindow(MainWindow);
+        WindowSystem.AddWindow(SettingsWindow);
         WindowSystem.AddWindow(ParseViewerWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
@@ -59,7 +62,7 @@ public sealed class Plugin : IDalamudPlugin
         });
 
         PluginInterface.UiBuilder.Draw += DrawUI;
-        PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
+        PluginInterface.UiBuilder.OpenConfigUi += ShowSettingsWindow;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
         wasInInstance = IsInInstance();
         Condition.ConditionChange += OnConditionChange;
@@ -68,6 +71,29 @@ public sealed class Plugin : IDalamudPlugin
         
         // Attempt auto-login if credentials are saved
         _ = CheckAutoLoginAsync();
+        _ = CleanupLogsOnStartupAsync();
+    }
+
+    private async System.Threading.Tasks.Task CleanupLogsOnStartupAsync()
+    {
+        if (!Configuration.CleanupOldLogs)
+            return;
+
+        try
+        {
+            var result = await LogCleanupService.DeleteOldLogsAsync(
+                Configuration.DefaultLogDirectory, Configuration.LogRetentionDays);
+            if (result.DeletedFiles > 0)
+            {
+                Configuration.TotalDeletedLogBytes += result.DeletedBytes;
+                Configuration.Save();
+                Log.Information($"Deleted {result.DeletedFiles} old ACT log(s), freeing {result.DeletedBytes} bytes");
+            }
+        }
+        catch (System.Exception ex)
+        {
+            Log.Warning(ex, "Automatic ACT log cleanup failed");
+        }
     }
 
     private async System.Threading.Tasks.Task CheckAutoLoginAsync()
@@ -103,13 +129,14 @@ public sealed class Plugin : IDalamudPlugin
     {
         Condition.ConditionChange -= OnConditionChange;
         PluginInterface.UiBuilder.Draw -= DrawUI;
-        PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
+        PluginInterface.UiBuilder.OpenConfigUi -= ShowSettingsWindow;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
 
         WindowSystem.RemoveAllWindows();
 
         LoginWindow.Dispose();
         MainWindow.Dispose();
+        SettingsWindow.Dispose();
         ParseViewerWindow.Dispose();
 
         FFLogsService.StopLiveLog();
@@ -168,6 +195,13 @@ public sealed class Plugin : IDalamudPlugin
     {
         MainWindow.IsOpen = false;
         LoginWindow.IsOpen = true;
+    }
+
+    public void HideMainWindow() => MainWindow.IsOpen = false;
+
+    public void ShowSettingsWindow()
+    {
+        SettingsWindow.IsOpen = true;
     }
 
     public void ShowParseViewer(string reportCode)
