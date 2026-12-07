@@ -14,7 +14,7 @@
     "utility"
   ],
   "InternalName": "FFLogsPlugin",
-  "AssemblyVersion": "1.3.0.4",
+  "AssemblyVersion": "1.3.0.5",
   "RepoUrl": "https://github.com/FFXIV-Stuff/FFLogsUploader",
   "IconUrl": "https://raw.githubusercontent.com/FFXIV-Stuff/FFLogsUploader/refs/heads/main/images/icon.png",
   "DalamudApiLevel": 15
