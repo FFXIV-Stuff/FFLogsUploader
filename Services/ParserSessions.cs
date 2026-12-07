@@ -15,7 +15,7 @@ internal sealed record Segment(string Folder, int Id, long Start, long End, int 
 
 public sealed partial class ParserService
 {
-    public sealed record ScannedRaid(int Index, string Label, long StartMs, long EndMs, string RawJson)
+    public sealed record ScannedRaid(int Index, string Label, uint TerritoryId, long StartMs, long EndMs, string RawJson)
     {
         public List<long> PullStarts { get; init; } = new();
     }
@@ -208,6 +208,7 @@ public sealed partial class ParserService
                 var raw = raid.GetRawText();
                 var label = raid.TryGetProperty("name", out var name) ? name.GetString() ?? "" : "";
                 var zoneName = label;
+                uint territoryId = raid.TryGetProperty("boss", out var boss) && boss.TryGetUInt32(out var id) ? id : 0;
                 long start = raid.TryGetProperty("start", out var s) ? s.GetInt64() : 0;
                 long end = raid.TryGetProperty("end", out var e) ? e.GetInt64() : start;
                 var detailsText = new List<string>();
@@ -220,24 +221,39 @@ public sealed partial class ParserService
                     success.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     detailsText.Add(success.GetBoolean() ? "kill" : "wipe");
                 if (detailsText.Count > 0) label += $" [{string.Join(", ", detailsText)}]";
-                var cuts = zones.Where(z => z.Ms > start && z.Ms < end &&
-                    string.Equals(z.Zone, zoneName, StringComparison.OrdinalIgnoreCase)).Select(z => z.Ms).ToList();
-                cuts.Insert(0, start);
-                for (int visit = 0; visit < cuts.Count; visit++)
+                // ACT can repeat the current 01 zone line without the player leaving (often a few seconds
+                // after entering, and sometimes after a wipe). Build visits from actual zone transitions so
+                // duplicate announcements do not create tiny segments and time outside the duty is excluded.
+                var visits = new List<(long From, long To)>();
+                var currentZone = zoneName;
+                long visitStart = start;
+                foreach (var zone in zones.Where(z => z.Ms > start && z.Ms < end).OrderBy(z => z.Ms))
                 {
-                    long from = cuts[visit];
-                    long to = visit + 1 < cuts.Count ? cuts[visit + 1] - 1 : end;
+                    if (string.Equals(zone.Zone, currentZone, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (string.Equals(currentZone, zoneName, StringComparison.OrdinalIgnoreCase))
+                        visits.Add((visitStart, zone.Ms - 1));
+                    if (string.Equals(zone.Zone, zoneName, StringComparison.OrdinalIgnoreCase))
+                        visitStart = zone.Ms;
+                    currentZone = zone.Zone;
+                }
+                if (string.Equals(currentZone, zoneName, StringComparison.OrdinalIgnoreCase))
+                    visits.Add((visitStart, end));
+
+                for (int visit = 0; visit < visits.Count; visit++)
+                {
+                    var (from, to) = visits[visit];
                     string selectedRaw = raw;
                     string selectedLabel = label;
-                    if (cuts.Count > 1)
+                    if (visits.Count > 1)
                     {
                         var node = JsonNode.Parse(raw)!.AsObject();
                         node["start"] = from;
                         node["end"] = to;
                         selectedRaw = node.ToJsonString();
-                        selectedLabel = $"{zoneName} - visit {visit + 1}/{cuts.Count}";
+                        selectedLabel = $"{zoneName} - visit {visit + 1}/{visits.Count}";
                     }
-                    result.Add(new ScannedRaid(index++, selectedLabel, from, to, selectedRaw)
+                    result.Add(new ScannedRaid(index++, selectedLabel, territoryId, from, to, selectedRaw)
                     {
                         PullStarts = pulls.Where(t => t >= from - 5000 && t <= to).ToList()
                     });

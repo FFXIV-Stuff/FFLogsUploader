@@ -9,6 +9,10 @@ using Dalamud.Interface.Windowing;
 using FFLogsPlugin.Helpers;
 using FFLogsPlugin.Models;
 using FFLogsPlugin.Services;
+using Dalamud.Game;
+using ContentFinderCondition = Lumina.Excel.Sheets.ContentFinderCondition;
+using ContentUICategory = Lumina.Excel.Sheets.ContentUICategory;
+using TerritoryType = Lumina.Excel.Sheets.TerritoryType;
 
 namespace FFLogsPlugin.Windows;
 
@@ -335,8 +339,33 @@ public class MainWindow : Window, IDisposable
 
     private static readonly string[] DeepDungeons = { "Palace of the Dead", "Heaven-on-High", "Eureka Orthos", "Pilgrim's Traverse" };
 
+    private static string? FightTypeFromGameData(ParserService.ScannedRaid r)
+    {
+        if (r.TerritoryId == 0)
+            return null;
+
+        var territory = Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(r.TerritoryId);
+        if (territory == null || territory.Value.ContentFinderCondition.RowId == 0)
+            return null;
+
+        var duty = Plugin.DataManager.GetExcelSheet<ContentFinderCondition>(ClientLanguage.English)
+            .GetRow(territory.Value.ContentFinderCondition.RowId);
+        var category = Plugin.DataManager.GetExcelSheet<ContentUICategory>(ClientLanguage.English)
+            .GetRowOrDefault(duty.ContentUICategory.RowId);
+        if (category != null && category.Value.Name.ExtractText()
+                .StartsWith("High-end Trials", StringComparison.OrdinalIgnoreCase))
+            return duty.Name.ExtractText().Contains("(Unreal)", StringComparison.OrdinalIgnoreCase)
+                ? "Unreal"
+                : "Extreme";
+
+        return null;
+    }
+
     private static string FightType(ParserService.ScannedRaid r)
     {
+        var gameDataType = FightTypeFromGameData(r);
+        if (gameDataType != null)
+            return gameDataType;
         if (DeepDungeons.Any(d => r.Label.Contains(d, StringComparison.OrdinalIgnoreCase)))
             return "Deep Dungeon";
         if (r.Label.StartsWith("Another ", StringComparison.OrdinalIgnoreCase))
