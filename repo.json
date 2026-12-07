@@ -3,12 +3,12 @@
     "Author": "Robert5204",
     "Name": "FFLogs Uploader",
     "InternalName": "FFLogsPlugin",
-    "AssemblyVersion": "1.3.0.0",
-    "DownloadLinkInstall": "https://github.com/Robert5204/FFLogsUploader/releases/download/v1.3.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/Robert5204/FFLogsUploader/releases/download/v1.3.0/latest.zip",
+    "AssemblyVersion": "1.3.0.1",
+    "DownloadLinkInstall": "https://github.com/FFXIV-Stuff/FFLogsUploader/releases/download/latest/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/FFXIV-Stuff/FFLogsUploader/releases/download/latest/latest.zip",
     "Description": "A plugin that allows you to upload ACT combat logs to FFLogs without leaving the game. Supports both live logging and manual log uploads.",
     "ApplicableVersion": "any",
-    "RepoUrl": "https://github.com/Robert5204/FFLogsUploader",
+    "RepoUrl": "https://github.com/FFXIV-Stuff/FFLogsUploader",
     "Tags": [
       "fflogs",
       "parsing",
@@ -17,6 +17,6 @@
     ],
     "DalamudApiLevel": 15,
     "Punchline": "Upload combat logs to FFLogs directly from the game",
-    "IconUrl": "https://raw.githubusercontent.com/Robert5204/FFLogsUploader/refs/heads/main/images/icon.png"
+    "IconUrl": "https://raw.githubusercontent.com/FFXIV-Stuff/FFLogsUploader/refs/heads/main/images/icon.png"
   }
 ]
