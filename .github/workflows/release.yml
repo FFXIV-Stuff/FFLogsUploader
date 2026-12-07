@@ -17,14 +17,7 @@ concurrency:
 
 jobs:
   worker:
-    strategy:
-      matrix:
-        include:
-          - { runner: windows-2022, rid: win-x64, binary: fflogs-worker.exe }
-          - { runner: ubuntu-22.04, rid: linux-x64, binary: fflogs-worker }
-          - { runner: macos-15-intel, rid: osx-x64, binary: fflogs-worker }
-          - { runner: macos-15, rid: osx-arm64, binary: fflogs-worker }
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-2022
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo-cache
     steps:
@@ -33,8 +26,8 @@ jobs:
       - run: cargo build --locked --release --manifest-path worker/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.rid }}
-          path: worker/target/release/${{ matrix.binary }}
+          name: win-x64
+          path: worker/target/release/fflogs-worker.exe
           if-no-files-found: error
 
   build:
@@ -96,9 +89,7 @@ jobs:
 
       - name: Validate package
         run: |
-          for rid in win-x64 linux-x64 osx-x64 osx-arm64; do
-            unzip -Z1 bin/Release/FFLogsPlugin/latest.zip | grep -Eq "^workers/$rid/fflogs-worker(\.exe)?$" || exit 1
-          done
+          unzip -Z1 bin/Release/FFLogsPlugin/latest.zip | grep -q '^workers/win-x64/fflogs-worker.exe$'
           mkdir -p release
           cp bin/Release/FFLogsPlugin/latest.zip release/latest.zip
 
@@ -107,7 +98,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest automatic build
+          name: latest
           make_latest: true
           prerelease: false
           files: release/latest.zip

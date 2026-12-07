@@ -391,41 +391,38 @@ public class FFLogsService
         var entries = selectedRaidJson
             ?? (await plugin.ParserService.ScanLogAsync(logPath, region, shutdown.Token))
                 .Select(r => r.RawJson).ToList();
-        var codes = new List<string>();
-        foreach (var entry in entries)
+        if (entries.Count == 0)
+            throw new IOException(Loc.Text("No fights found to upload."));
+
+        plugin.ParserService.Progress(false, Loc.Text("Creating report"));
+        var reportCode = await CreateReportAsync(logPath, description, visibility, region, guildId, LogModeBulkFile);
+        int uploadedSegments = 0;
+        try
         {
-            plugin.ParserService.Progress(false, Loc.Text("Creating report"));
-            var reportCode = await CreateReportAsync(logPath, description, visibility, region, guildId, LogModeBulkFile);
-            int uploadedSegments = 0;
-            try
-            {
-                await Task.Run(() => plugin.ParserService.RunAsync(logPath, region, reportCode, false, true,
-                    async segment =>
-                    {
-                        await SendSegmentFiles(reportCode, segment, false);
-                        uploadedSegments++;
-                        return reportCode;
-                    }, selectedRaidJson: entry, stop: shutdown.Token), shutdown.Token);
-            }
-            catch (Exception ex)
-            {
-                await ClosePartialReport(reportCode);
-                throw new IOException(Loc.Format("Report {0}: {1}", reportCode, ex.Message), ex);
-            }
-            plugin.ParserService.Progress(false, Loc.Text("Finalizing report"));
-            await TerminateReportAsync(reportCode);
-            if (uploadedSegments == 0)
-            {
-                Plugin.Log.Warning($"No fights for an entry; report {reportCode} is empty");
-                continue;
-            }
-            TrackReportCode(reportCode);
-            codes.Add(reportCode);
-            Plugin.Log.Information($"Upload complete: {reportCode}");
+            await plugin.ParserService.RunAsync(logPath, region, reportCode, false, true,
+                async segment =>
+                {
+                    await SendSegmentFiles(reportCode, segment, false);
+                    uploadedSegments++;
+                    return reportCode;
+                }, selectedRaidJson: entries, stop: shutdown.Token);
         }
-        if (codes.Count == 0) throw new IOException(Loc.Text("No fights found to upload."));
+        catch (Exception ex)
+        {
+            await ClosePartialReport(reportCode);
+            throw new IOException(Loc.Format("Report {0}: {1}", reportCode, ex.Message), ex);
+        }
+        plugin.ParserService.Progress(false, Loc.Text("Finalizing report"));
+        await TerminateReportAsync(reportCode);
+        if (uploadedSegments == 0)
+        {
+            Plugin.Log.Warning($"No fights found; report {reportCode} is empty");
+            throw new IOException(Loc.Text("No fights found to upload."));
+        }
+        TrackReportCode(reportCode);
+        Plugin.Log.Information($"Upload complete: {reportCode}");
         plugin.ParserService.Progress(false, Loc.Text("Complete"), 1, 1);
-        return string.Join(", ", codes);
+        return reportCode;
     }
 
     public Task StartLiveLogAsync(string logDirectory, int region, int visibility, string? guildId, string description, bool uploadPreviousFights = true)

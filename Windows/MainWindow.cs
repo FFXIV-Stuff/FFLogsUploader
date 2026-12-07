@@ -29,8 +29,8 @@ public class MainWindow : Window, IDisposable
     private string description = string.Empty;
     private bool uploadPreviousFights = true;
 
-    private string statusMessage = string.Empty;
-    private bool isProcessing = false;
+    private volatile string statusMessage = string.Empty;
+    private volatile bool isProcessing = false;
     private readonly System.Threading.SemaphoreSlim instanceExitLock = new(1, 1);
     private readonly System.Threading.CancellationTokenSource instanceExitCancellation = new();
 
@@ -279,10 +279,13 @@ public class MainWindow : Window, IDisposable
         DrawSetDefaultButton("upload");
         DrawLogList();
 
-        if (logPath != scannedPath)
+        lock (scanStateLock)
         {
-            scannedRaids = null;
-            selectedRaidIdx.Clear();
+            if (logPath != scannedPath)
+            {
+                scannedRaids = null;
+                selectedRaidIdx.Clear();
+            }
         }
 
         ImGui.Spacing();
@@ -308,7 +311,8 @@ public class MainWindow : Window, IDisposable
 
     private List<ParserService.ScannedRaid>? scannedRaids;
     private string scannedPath = string.Empty;
-    private readonly HashSet<int> selectedRaidIdx = new();
+    private HashSet<int> selectedRaidIdx = new();
+    private readonly object scanStateLock = new();
     private bool isScanning = false;
 
     private static string FormatRaidTime(long ms)
@@ -338,27 +342,35 @@ public class MainWindow : Window, IDisposable
     private static readonly string[] FightTypes = { "Ultimate", "Savage", "Extreme", "Unreal", "Chaotic", "Criterion", "Deep Dungeon", "Other" };
 
     private static readonly string[] DeepDungeons = { "Palace of the Dead", "Heaven-on-High", "Eureka Orthos", "Pilgrim's Traverse" };
+    private static readonly Dictionary<uint, string?> FightTypeCache = new();
+    private static readonly object FightTypeCacheLock = new();
 
     private static string? FightTypeFromGameData(ParserService.ScannedRaid r)
     {
         if (r.TerritoryId == 0)
             return null;
 
-        var territory = Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(r.TerritoryId);
-        if (territory == null || territory.Value.ContentFinderCondition.RowId == 0)
-            return null;
+        lock (FightTypeCacheLock)
+        {
+            if (FightTypeCache.TryGetValue(r.TerritoryId, out var cached))
+                return cached;
 
-        var duty = Plugin.DataManager.GetExcelSheet<ContentFinderCondition>(ClientLanguage.English)
-            .GetRow(territory.Value.ContentFinderCondition.RowId);
-        var category = Plugin.DataManager.GetExcelSheet<ContentUICategory>(ClientLanguage.English)
-            .GetRowOrDefault(duty.ContentUICategory.RowId);
-        if (category != null && category.Value.Name.ExtractText()
-                .StartsWith("High-end Trials", StringComparison.OrdinalIgnoreCase))
-            return duty.Name.ExtractText().Contains("(Unreal)", StringComparison.OrdinalIgnoreCase)
-                ? "Unreal"
-                : "Extreme";
+            var territory = Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(r.TerritoryId);
+            if (territory == null || territory.Value.ContentFinderCondition.RowId == 0)
+                return FightTypeCache[r.TerritoryId] = null;
 
-        return null;
+            var duty = Plugin.DataManager.GetExcelSheet<ContentFinderCondition>(ClientLanguage.English)
+                .GetRow(territory.Value.ContentFinderCondition.RowId);
+            var category = Plugin.DataManager.GetExcelSheet<ContentUICategory>(ClientLanguage.English)
+                .GetRowOrDefault(duty.ContentUICategory.RowId);
+            if (category != null && category.Value.Name.ExtractText()
+                    .StartsWith("High-end Trials", StringComparison.OrdinalIgnoreCase))
+                return FightTypeCache[r.TerritoryId] = duty.Name.ExtractText().Contains("(Unreal)", StringComparison.OrdinalIgnoreCase)
+                    ? "Unreal"
+                    : "Extreme";
+
+            return FightTypeCache[r.TerritoryId] = null;
+        }
     }
 
     private static string FightType(ParserService.ScannedRaid r)
@@ -399,6 +411,12 @@ public class MainWindow : Window, IDisposable
 
     private void DrawRaidSelection()
     {
+        lock (scanStateLock)
+            DrawRaidSelectionCore();
+    }
+
+    private void DrawRaidSelectionCore()
+    {
         DrawTypeFilter();
 
         var busy = isScanning || isProcessing || plugin.FFLogsService.IsLiveLogging;
@@ -413,7 +431,7 @@ public class MainWindow : Window, IDisposable
             {
                 isScanning = true;
                 statusMessage = "Scanning log...";
-                _ = System.Threading.Tasks.Task.Run(() => DoScan(logPath, false));
+                _ = DoScan(logPath, false);
             }
         }
         if (busy) ImGui.EndDisabled();
@@ -518,7 +536,7 @@ public class MainWindow : Window, IDisposable
             var region = FFLogsRegionExtensions.ComboIndexToApiValue(selectedRegion);
             var raids = await plugin.ParserService.ScanLogAsync(path, region);
             var lookupNote = "";
-            remoteFights = new();
+            var fetchedRemoteFights = new List<(long Start, long End)>();
             if (!plugin.FFLogsApiService.IsConfigured)
                 lookupNote = " Add an API client (View Parses) to check FFLogs for earlier uploads.";
             else if (raids.Count > 0)
@@ -529,23 +547,30 @@ public class MainWindow : Window, IDisposable
                 if (times == null) lookupNote = " Could not check FFLogs; marks use local history only.";
                 else
                 {
-                    remoteFights = times;
+                    fetchedRemoteFights = times;
                     lookupNote = " Private reports can't be checked.";
                 }
             }
 
-            scannedRaids = raids;
-            scannedPath = path;
-            selectedRaidIdx.Clear();
+            // Publish the completed scan as one snapshot. The UI never observes a
+            // half-populated list while the worker is still scanning.
+            lock (scanStateLock)
+            {
+                scannedRaids = raids;
+                scannedPath = path;
+                remoteFights = fetchedRemoteFights;
+                selectedRaidIdx = new HashSet<int>();
+
+                if (automatic)
+                    foreach (var raid in raids.Where(IsShown).Where(raid => SegmentState(path, raid) == 0))
+                        selectedRaidIdx.Add(raid.Index);
+            }
 
             if (!automatic)
             {
                 statusMessage = $"Found {raids.Count} segment(s). Tick the ones you want, then press Go!" + lookupNote;
                 return;
             }
-
-            foreach (var raid in raids.Where(IsShown).Where(raid => SegmentState(path, raid) == 0))
-                selectedRaidIdx.Add(raid.Index);
 
             if (selectedRaidIdx.Count == 0)
             {
@@ -826,7 +851,7 @@ public class MainWindow : Window, IDisposable
             Plugin.Log.Information($"[Upload] Selected #{r.Index}: {r.Label} start={r.StartMs} end={r.EndMs} pulls={r.PullStarts.Count}");
         statusMessage = $"Uploading {selectedRaidIdx.Count} selected...";
         isProcessing = true;
-        _ = System.Threading.Tasks.Task.Run(DoUpload);
+        _ = DoUpload();
     }
 
     private async System.Threading.Tasks.Task DoUpload()
