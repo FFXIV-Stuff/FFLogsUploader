@@ -197,8 +197,6 @@ public sealed class Plugin : IDalamudPlugin
         LoginWindow.IsOpen = true;
     }
 
-    public void HideMainWindow() => MainWindow.IsOpen = false;
-
     public void ShowSettingsWindow()
     {
         SettingsWindow.IsOpen = true;

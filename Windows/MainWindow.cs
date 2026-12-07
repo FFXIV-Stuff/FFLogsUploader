@@ -38,23 +38,20 @@ public class MainWindow : Window, IDisposable
     private readonly string[] visibilities = { "Public", "Private", "Unlisted" };
 
     public MainWindow(Plugin plugin)
-        : base("FFLogs Uploader##FFLogsMain", ImGuiWindowFlags.NoCollapse)
+        : base("FFLogs Uploader##FFLogsMain")
     {
         this.plugin = plugin;
 
         TitleBarButtons.Add(new TitleBarButton
         {
-            Icon = FontAwesomeIcon.ChevronRight,
-            IconOffset = new Vector2(1, 1),
-            Click = _ => plugin.HideMainWindow(),
-            ShowTooltip = () => ImGui.SetTooltip("Hide window (the plugin keeps running)")
-        });
-        TitleBarButtons.Add(new TitleBarButton
-        {
             Icon = FontAwesomeIcon.Cog,
-            IconOffset = new Vector2(1, 1),
-            Click = _ => plugin.ShowSettingsWindow(),
-            ShowTooltip = () => ImGui.SetTooltip("Settings")
+            IconOffset = new Vector2(2, 2),
+            Click = mouseButton =>
+            {
+                if (mouseButton == ImGuiMouseButton.Left)
+                    plugin.ShowSettingsWindow();
+            },
+            ShowTooltip = () => ImGui.SetTooltip("Open settings window")
         });
 
         SizeConstraints = new WindowSizeConstraints
