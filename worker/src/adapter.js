@@ -6,17 +6,24 @@ const session = {
     split: false, pending: null
 };
 
+// Newer parser bundles ignore messages whose source is not window.parent.
+let pendingReply = null;
+window.parent = { postMessage(reply) {
+    if (pendingReply && reply.message === pendingReply.message + "-completed")
+        pendingReply.result = reply.data === undefined ? reply : reply.data;
+}};
+
 function dispatch(message, fields = {}) {
-    let result;
+    const reply = {message, result: undefined};
+    pendingReply = reply;
     window._messageListener({
         data: { message, id: 1, ...fields },
         origin: "emulator",
-        source: { postMessage(reply) {
-            if (reply.message === message + "-completed")
-                result = reply.data === undefined ? reply : reply.data;
-        }}
+        source: window.parent
     });
     __drainTimeouts();
+    pendingReply = null;
+    const result = reply.result;
     if (result?.success === false)
         throw Error(message + " failed" + (result.parsedLineCount ? " at line " + result.parsedLineCount : "") + ": " + (result.exception?.message ?? result.exception ?? "parser rejected request"));
     return result;
