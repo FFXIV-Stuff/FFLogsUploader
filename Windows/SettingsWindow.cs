@@ -82,7 +82,7 @@ public sealed class SettingsWindow : Window, IDisposable
         ImGui.Text("Log cleanup");
 
         var cleanupEnabled = plugin.Configuration.CleanupOldLogs;
-        if (ImGui.Checkbox("Delete old ACT logs automatically when the plugin starts", ref cleanupEnabled))
+        if (ImGui.Checkbox("Move old ACT logs to the Recycle Bin when the plugin starts", ref cleanupEnabled))
         {
             plugin.Configuration.CleanupOldLogs = cleanupEnabled;
             plugin.Configuration.Save();
@@ -96,17 +96,18 @@ public sealed class SettingsWindow : Window, IDisposable
             plugin.Configuration.Save();
         }
 
-        ImGui.TextDisabled($"Total space cleaned: {FormatBytes(plugin.Configuration.TotalDeletedLogBytes)}");
+        ImGui.TextDisabled("Only logs older than this limit are moved; the newest log is always kept.");
+        ImGui.TextDisabled($"Total moved to Recycle Bin: {FormatBytes(plugin.Configuration.TotalDeletedLogBytes)}");
         ImGui.BeginDisabled(cleanupRunning || !Directory.Exists(defaultFolder));
-        if (ImGui.Button(cleanupRunning ? "Cleaning..." : "Clean old logs now"))
+        if (ImGui.Button(cleanupRunning ? "Moving..." : "Move old logs to Recycle Bin"))
             ImGui.OpenPopup("Confirm log cleanup");
         ImGui.EndDisabled();
 
         if (ImGui.BeginPopupModal("Confirm log cleanup", ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextWrapped($"Delete .log files older than {plugin.Configuration.LogRetentionDays} days from:\n{defaultFolder}");
+            ImGui.TextWrapped($"Move .log files older than {plugin.Configuration.LogRetentionDays} days to the Recycle Bin from:\n{defaultFolder}");
             ImGui.Spacing();
-            if (ImGui.Button("Delete old logs", new Vector2(140, 0)))
+            if (ImGui.Button("Move old logs", new Vector2(140, 0)))
             {
                 ImGui.CloseCurrentPopup();
                 _ = RunCleanupAsync();
@@ -133,21 +134,21 @@ public sealed class SettingsWindow : Window, IDisposable
     private async System.Threading.Tasks.Task RunCleanupAsync()
     {
         cleanupRunning = true;
-        cleanupStatus = "Cleaning old logs...";
+        cleanupStatus = "Moving old logs to the Recycle Bin...";
         try
         {
-            var result = await LogCleanupService.DeleteOldLogsAsync(
+            var result = await LogCleanupService.RecycleOldLogsAsync(
                 defaultFolder, plugin.Configuration.LogRetentionDays);
-            plugin.Configuration.TotalDeletedLogBytes += result.DeletedBytes;
+            plugin.Configuration.TotalDeletedLogBytes += result.RecycledBytes;
             plugin.Configuration.Save();
-            cleanupStatus = result.DeletedFiles == 0
+            cleanupStatus = result.RecycledFiles == 0
                 ? "No old logs were found."
-                : $"Deleted {result.DeletedFiles} log(s), freeing {FormatBytes(result.DeletedBytes)}.";
+                : $"Moved {result.RecycledFiles} log(s) ({FormatBytes(result.RecycledBytes)}) to the Recycle Bin.";
         }
         catch (Exception ex)
         {
             cleanupStatus = $"Cleanup failed: {ex.Message}";
-            Plugin.Log.Error(ex, "Manual ACT log cleanup failed");
+            Plugin.Log.Error(ex, "Manual ACT log recycling failed");
         }
         finally
         {

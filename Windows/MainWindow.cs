@@ -492,14 +492,31 @@ public class MainWindow : Window, IDisposable
                 var directory = System.IO.Directory.Exists(plugin.Configuration.DefaultLogDirectory)
                     ? plugin.Configuration.DefaultLogDirectory
                     : plugin.Configuration.LogDirectory;
-                var path = LogFileHelper.GetLatestLogFileFromPath(directory);
-                if (!System.IO.File.Exists(path))
-                    return;
+                for (var attempt = 1; attempt <= 3; attempt++)
+                {
+                    var path = LogFileHelper.GetLatestLogFileFromPath(directory);
+                    if (!System.IO.File.Exists(path))
+                        return;
 
-                logPath = path;
-                isScanning = true;
-                statusMessage = "Instance ended. Scanning for new fights...";
-                await DoScan(path, true);
+                    logPath = path;
+                    isScanning = true;
+                    statusMessage = attempt == 1
+                        ? "Instance ended. Scanning for new fights..."
+                        : $"No fights detected yet. Retrying scan ({attempt}/3)...";
+                    await DoScan(path, true);
+
+                    int raidCount;
+                    lock (scanStateLock)
+                        raidCount = scannedRaids?.Count ?? 0;
+                    if (raidCount > 0)
+                        return;
+
+                    var file = new System.IO.FileInfo(path);
+                    Plugin.Log.Warning($"Automatic scan {attempt}/3 found no fights in {file.Name} " +
+                                       $"(size={file.Length}, modified={file.LastWriteTime:O}, parser={plugin.ParserService.ParserVersion})");
+                    if (attempt < 3)
+                        await System.Threading.Tasks.Task.Delay(5000, token);
+                }
             }
             finally
             {
@@ -556,7 +573,9 @@ public class MainWindow : Window, IDisposable
 
             if (selectedRaidIdx.Count == 0)
             {
-                statusMessage = "Instance ended. Scan complete; no new unfiltered fights found." + lookupNote;
+                statusMessage = raids.Count == 0
+                    ? "Instance ended, but no fights were detected in the ACT log. Automatic upload could not run. Try Scan log to choose fights; if it still finds zero, keep the log and report the problem."
+                    : "Instance ended. Scan complete; no new unfiltered fights found." + lookupNote;
                 return;
             }
 

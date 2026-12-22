@@ -81,13 +81,13 @@ public sealed class Plugin : IDalamudPlugin
 
         try
         {
-            var result = await LogCleanupService.DeleteOldLogsAsync(
+            var result = await LogCleanupService.RecycleOldLogsAsync(
                 Configuration.DefaultLogDirectory, Configuration.LogRetentionDays);
-            if (result.DeletedFiles > 0)
+            if (result.RecycledFiles > 0)
             {
-                Configuration.TotalDeletedLogBytes += result.DeletedBytes;
+                Configuration.TotalDeletedLogBytes += result.RecycledBytes;
                 Configuration.Save();
-                Log.Information($"Deleted {result.DeletedFiles} old ACT log(s), freeing {result.DeletedBytes} bytes");
+                Log.Information($"Moved {result.RecycledFiles} old ACT log(s) ({result.RecycledBytes} bytes) to the Recycle Bin");
             }
         }
         catch (System.Exception ex)
