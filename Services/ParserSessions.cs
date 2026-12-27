@@ -198,7 +198,8 @@ public sealed partial class ParserService
             await worker.Call("verify");
             var details = await worker.Call("raid-details");
             var zones = details.GetProperty("zones").EnumerateArray()
-                .Select(z => (Ms: z.GetProperty("time").GetInt64(), Zone: z.GetProperty("zone").GetString() ?? ""))
+                .Select(z => (Ms: z.GetProperty("time").GetInt64(), Zone: z.GetProperty("zone").GetString() ?? "",
+                    Party: z.TryGetProperty("party", out var party) && party.ValueKind == JsonValueKind.String ? party.GetString() : null))
                 .ToList();
             var pulls = details.GetProperty("pulls").EnumerateArray().Select(p => p.GetInt64()).ToList();
             var result = new List<ScannedRaid>();
@@ -240,6 +241,23 @@ public sealed partial class ParserService
                 if (string.Equals(currentZone, zoneName, StringComparison.OrdinalIgnoreCase))
                     visits.Add((visitStart, end));
 
+                // Back-to-back runs by the identical group (same members, same jobs) are one entry;
+                // a different member or job starts a new one.
+                string? SignatureAt(long from) => zones
+                    .Where(z => z.Party != null && Math.Abs(z.Ms - from) <= 1000 &&
+                                string.Equals(z.Zone, zoneName, StringComparison.OrdinalIgnoreCase))
+                    .Select(z => z.Party).FirstOrDefault();
+                var merged = new List<(long From, long To, string? Sig)>();
+                foreach (var (vFrom, vTo) in visits)
+                {
+                    var sig = SignatureAt(vFrom);
+                    if (merged.Count > 0 && sig != null && merged[^1].Sig == sig)
+                        merged[^1] = (merged[^1].From, vTo, sig);
+                    else
+                        merged.Add((vFrom, vTo, sig));
+                }
+                visits = merged.Select(m => (m.From, m.To)).ToList();
+
                 for (int visit = 0; visit < visits.Count; visit++)
                 {
                     var (from, to) = visits[visit];
@@ -251,7 +269,7 @@ public sealed partial class ParserService
                         node["start"] = from;
                         node["end"] = to;
                         selectedRaw = node.ToJsonString();
-                        selectedLabel = $"{zoneName} - visit {visit + 1}/{visits.Count}";
+                        selectedLabel = $"{zoneName} - group {visit + 1}/{visits.Count}";
                     }
                     result.Add(new ScannedRaid(index++, selectedLabel, territoryId, from, to, selectedRaw)
                     {

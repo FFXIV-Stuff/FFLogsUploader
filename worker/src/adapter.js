@@ -3,7 +3,7 @@ const session = {
     code: undefined, date: undefined, current: null, master: null, parts: [],
     history: false, includeHistory: false, director: false, wipes: false,
     zones: [], pulls: [], combat: false, currentZone: "", dutyZones: new Set(),
-    split: false, pending: null
+    split: false, pending: null, jobs: new Map(), lastZone: "", awaitParty: null, partyWait: null
 };
 
 // Newer parser bundles ignore messages whose source is not window.parent.
@@ -103,9 +103,26 @@ function feed(lines, offset) {
         for (const line of lines) {
             const time = timestamp(line);
             if (!Number.isFinite(time)) continue;
+            if (session.partyWait && time >= session.partyWait.time + 30000) resolveParty();
             if (line.startsWith("01|")) {
                 const fields = line.split("|");
-                if (fields.length > 3) session.zones.push({time, zone: fields[3]});
+                if (fields.length > 3) {
+                    resolveParty();
+                    const entry = {time, zone: fields[3], party: null};
+                    session.zones.push(entry);
+                    if (fields[3] !== session.lastZone) session.awaitParty = entry;
+                    session.lastZone = fields[3];
+                }
+            } else if (line.startsWith("03|")) {
+                const fields = line.split("|");
+                if (fields.length > 4) session.jobs.set(fields[2], fields[4]);
+            } else if (line.startsWith("11|") && session.awaitParty) {
+                const fields = line.split("|");
+                const count = parseInt(fields[2], 10);
+                if (count > 0) {
+                    session.partyWait = {entry: session.awaitParty, ids: fields.slice(3, 3 + count), time};
+                    session.awaitParty = null;
+                }
             } else if (line.startsWith("260|")) {
                 const fields = line.split("|");
                 if (fields.length <= 3) continue;
@@ -124,12 +141,22 @@ function feed(lines, offset) {
     }
 }
 
+// Party signature (member ids + jobs) taken shortly after entering a zone, so consecutive
+// runs by the identical group can be merged and a changed player or job kept separate.
+function resolveParty() {
+    const wait = session.partyWait;
+    if (!wait) return;
+    session.partyWait = null;
+    wait.entry.party = wait.ids.slice().sort().map(id => id + ":" + (session.jobs.get(id) ?? "?")).join(",");
+}
+
 function raids() {
     session.raids = dispatch("collect-scanned-raids") ?? [];
     return session.raids.length;
 }
 
 function raidDetails() {
+    resolveParty();
     raids();
     return {raids: session.raids, zones: session.zones, pulls: session.pulls};
 }
